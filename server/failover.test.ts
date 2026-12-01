@@ -10,7 +10,7 @@ import type { Reopener } from "./reopen";
 import type { SwitchGuard } from "./switch-guard";
 import { Service } from "./service";
 import { MAIN_ACCOUNT_ID, StateStore, type OpenCodeFork, type StoredAccount, type StoredState } from "./state";
-import { buildTranscript, continuationPrompt } from "./handoff";
+import { buildTranscript, continuationPrompt, CONTINUED_FROM_LABEL, PARENT_LABEL } from "./handoff";
 import { paceScore } from "./routing";
 import { saveReadings } from "./usage";
 import { StateViewSchema, type Usage } from "../shared/model";
@@ -1331,7 +1331,7 @@ describe("forking to the other provider", () => {
     const context = { paseo } as never;
     const limitTurn = () =>
       service.onTurnEnded(
-        { agent: { id: AGENT, provider: "claude" }, turnId: "t", outcome: { kind: "failed", error: { message: "limit" } }, timeline: [] } as never,
+        { agent: { id: AGENT, provider: source.provider }, turnId: "t", outcome: { kind: "failed", error: { message: "limit" } }, timeline: [] } as never,
         context,
       );
     return { service, store, created, notes, limitTurn, paseo: paseo as never, context, sends, timelines, addTurn, gap, byId, agents, hooks, setSourceEpoch: (epoch: string) => { sourceEpoch = epoch; }, timelineReads };
@@ -1530,7 +1530,23 @@ describe("forking to the other provider", () => {
     await limitTurn();
     expect(created).toHaveLength(0);
     expect(notes.at(-1)).toMatchObject({ outcome: "stayed" });
-    expect(notes.at(-1)?.detail).toBe("Sessions labelled as workers or reviewers do not continue on the other provider automatically; their coordinator decides.");
+    expect(notes.at(-1)?.detail).toBe("This session is waiting for an account on the same provider; its coordinator decides.");
+  });
+
+  it("waits when both Codex accounts are exhausted after a worker continuation lost its role label", async () => {
+    const { store, created, notes, limitTurn } = await setUpFork("full-access", [], {
+      [CONTINUED_FROM_LABEL]: "previous-worker",
+      [PARENT_LABEL]: "coordinator",
+    }, [], { sourceProvider: "codex" });
+    const limit = { limitedUntil: inFuture(), limitKind: "window" as const, limitedAt: new Date().toISOString() };
+    await store.update((draft) => {
+      const main = Object.assign(draft.accounts.find((entry) => entry.id === CODEX_MAIN)!, limit);
+      draft.accounts.push({ ...main, ...account("codex-extra", "second Codex account", "managed"), family: "codex" });
+      draft.sessions[AGENT] = { accountId: CODEX_MAIN, family: "codex", openedAt: new Date().toISOString() };
+    });
+    await limitTurn();
+    expect(created).toHaveLength(0);
+    expect(notes.at(-1)).toMatchObject({ reason: "exhausted", outcome: "stayed", toFamily: null, continuedIn: null });
   });
 
   it("hands over automatically for control sessions", async () => {

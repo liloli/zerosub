@@ -2213,7 +2213,7 @@ export class Service {
       // the host's OpenCode when a stopped Claude chat was pointed there in the settings.
       const wantsOpenCode = this.prefs.forkOtherProvider && family === "claude" && this.prefs.claudeForkDestination === "opencode";
       const original = wantsOpenCode ? await agentInfo(paseo, agentId) : null;
-      const toOpenCode = wantsOpenCode && original !== null && !original.labels?.["wf-role"];
+      const toOpenCode = wantsOpenCode && original !== null && !original.labels?.["wf-role"] && !original.labels?.[CONTINUED_FROM_LABEL];
       if (this.prefs.forkOtherProvider && (toOpenCode || otherFamily)) {
         const result = await (toOpenCode
           ? this.forkToOpenCode(paseo, agentId, "auto")
@@ -2845,11 +2845,12 @@ export class Service {
     const state = await this.store.read();
     const original = (await paseo.agents.ref(agentId).refresh())?.agent;
     if (!original) throw new Error("That agent is no longer available.");
-    const commander = await commanderHandover(original);
     const role = original.labels?.["wf-role"];
-    if (source === "auto" && !commander && role && !["commander", "control"].includes(role)) {
-      return { skipped: "Sessions labelled as workers or reviewers do not continue on the other provider automatically; their coordinator decides." };
+    // A continuation may only carry its source and parent labels, losing the original workflow role.
+    if (source === "auto" && role !== "control" && (role || original.labels?.[CONTINUED_FROM_LABEL])) {
+      return { skipped: "This session is waiting for an account on the same provider; its coordinator decides." };
     }
+    const commander = await commanderHandover(original);
     // Prompting the original again while it's still out mustn't start a second copy of the work.
     const { agents } = await listAgents(paseo, false);
     const earlier = agents.find(
