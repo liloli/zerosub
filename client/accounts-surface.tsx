@@ -17,6 +17,7 @@ import {
   setNextAgentAccount,
 } from "../shared/rpc";
 import { AddAccountModal } from "./add-account";
+import { NotebookLMCard } from "./notebooklm-card";
 import { OpenCodeGoCard } from "./opencode-go-card";
 import { ApiAccountModal } from "./api-account";
 import { AzureAccountModal, AzureUsage, azureCardDetails } from "./azure-account";
@@ -155,6 +156,7 @@ export function AccountsSurface(props: PluginSurfaceProps & { store: ZeroSubStor
           <Card theme={theme}><AntigravityUsage theme={theme} usage={antigravity} title="Antigravity" /></Card>
         ) : null}
         {state?.opencodeGo ? <OpenCodeGoCard theme={theme} usage={state.opencodeGo} /> : null}
+        {state?.notebooklm ? <NotebookLMCard theme={theme} usage={state.notebooklm} /> : null}
 
         <AutomationSettings theme={theme} compact={layout.compact} />
       </ScrollView>

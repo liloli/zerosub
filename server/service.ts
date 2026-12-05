@@ -1,6 +1,7 @@
 import type { AntigravityMonitor } from "./antigravity";
 import type { ModelUsageMonitor } from "./model-usage";
 import type { OpenCodeGoMonitor } from "./opencode-go";
+import type { NotebookLMMonitor } from "./notebooklm";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstat, readdir, readFile } from "node:fs/promises";
@@ -728,6 +729,7 @@ export class Service {
     private readonly antigravity?: AntigravityMonitor,
     private readonly opencodeGo?: OpenCodeGoMonitor,
     private readonly modelUsage?: ModelUsageMonitor,
+    private readonly notebooklm?: NotebookLMMonitor,
   ) {
     this.adapters = Object.fromEntries(FAMILIES.map((family) => [family, adapters[family] ?? missingAdapter(family)])) as Record<Family, FamilyAdapter>;
     this.continuations = new CodexContinuations(store);
@@ -758,6 +760,7 @@ export class Service {
     void this.antigravity?.start();
     void this.opencodeGo?.start();
     void this.modelUsage?.start();
+    void this.notebooklm?.start();
     // Upkeep runs even when a startup step fails (the registry can't be read or written for a
     // moment, say): it tries the step again until it works.
     this.timer = setInterval(() => void this.tick().catch((error: unknown) => log("upkeep failed", error)), UPKEEP_MS);
@@ -845,6 +848,7 @@ export class Service {
     if (this.stopped) return;
     void this.opencodeGo?.refresh();
     void this.modelUsage?.refresh();
+    void this.notebooklm?.refresh();
     if (!this.started) await this.startUp().catch((error: unknown) => log("startup still didn't finish; trying again in 30 s", error));
     const now = Date.now();
     for (const family of FAMILIES) {
@@ -4519,6 +4523,7 @@ export class Service {
       void this.antigravity?.refresh(true);
       void this.opencodeGo?.refresh(true);
       void this.modelUsage?.refresh(true);
+      void this.notebooklm?.refresh(true);
       const state = await this.store.read();
       const accounts = accountId ? state.accounts.filter((account) => account.id === accountId) : state.accounts;
       // Renewing a sign-in can take longer than Paseo waits for an answer; later readings show at the next poll.
@@ -4674,6 +4679,7 @@ export class Service {
       accounts,
       antigravity: this.antigravity?.view(),
       opencodeGo: this.opencodeGo?.view(),
+      notebooklm: this.notebooklm?.view(),
       modelUsage: this.modelUsage?.view(),
       agents: routes,
       logins: [...this.logins.values()].map((login) => login.view),

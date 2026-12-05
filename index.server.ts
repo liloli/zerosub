@@ -1,4 +1,5 @@
 import { ModelUsageMonitor } from "./server/model-usage";
+import { NotebookLMMonitor } from "./server/notebooklm";
 import { OpenCodeGoMonitor } from "./server/opencode-go";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
 import { AntigravityAdapter, AntigravityMonitor } from "./server/antigravity";
@@ -52,6 +53,7 @@ export default function contribute(server: PluginServerContext) {
     new AntigravityMonitor(),
     new OpenCodeGoMonitor(),
     new ModelUsageMonitor(),
+    new NotebookLMMonitor(),
   );
 
   const settings = server.registerSettings(preferences);

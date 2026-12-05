@@ -2,6 +2,7 @@ import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { ScrollView, Text, View } from "react-native";
 import { formatAge, formatCredits, formatExtraUsage, formatResetIn, usageSummary } from "../shared/format";
 import type { AccountView, AntigravityView, Family } from "../shared/model";
+import { NotebookLMCard } from "./notebooklm-card";
 import { OpenCodeGoCard } from "./opencode-go-card";
 import { PlatformIcon } from "./platform-icon";
 import { displayGroupName, orderAntigravityBuckets, orderUsageWindows } from "./quota-display";
@@ -39,6 +40,7 @@ export function QuotaPanel(props: PluginWorkspacePanelProps & { store: ZeroSubSt
     (account) => !(antigravity && account.family === "antigravity" && account.kind === "main"),
   )) : [];
   const opencodeGo = state?.opencodeGo?.status !== "unavailable" ? state?.opencodeGo : null;
+  const notebooklm = state?.notebooklm ?? null;
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
@@ -50,7 +52,7 @@ export function QuotaPanel(props: PluginWorkspacePanelProps & { store: ZeroSubSt
       >
         {!state && error ? <Text style={text.danger}>Could not reach the daemon: {error}</Text> : null}
         {!state && !error ? <Text style={text.muted}>Loading accounts…</Text> : null}
-        {state && accounts.length === 0 && !antigravity && !opencodeGo ? (
+        {state && accounts.length === 0 && !antigravity && !opencodeGo && !notebooklm ? (
           <Text style={text.muted}>No accounts yet.</Text>
         ) : null}
         {accounts.map((account) => (
@@ -60,6 +62,7 @@ export function QuotaPanel(props: PluginWorkspacePanelProps & { store: ZeroSubSt
           <AntigravitySection usage={antigravity} theme={theme} compact={layout.compact} />
         ) : null}
         {opencodeGo ? <OpenCodeGoCard theme={theme} usage={opencodeGo} compact={layout.compact} /> : null}
+        {notebooklm ? <NotebookLMCard theme={theme} usage={notebooklm} compact={layout.compact} /> : null}
       </ScrollView>
     </View>
   );

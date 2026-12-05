@@ -173,6 +173,14 @@ describe("explorer quota panel", () => {
         { id: "monthly", label: "Monthly", usedPercent: 49, resetsAt: "2026-11-08T12:00:00Z" },
       ],
     };
+    state.notebooklm = {
+      status: "ok", refreshing: false, error: null,
+      lastSuccessAt: "2026-11-01T11:55:00Z", lastAttemptAt: "2026-11-01T11:55:00Z",
+      windows: [
+        { id: "five_hour", label: "5-hour", usedPercent: 29, resetsAt: "2026-11-01T14:00:00Z" },
+        { id: "weekly", label: "Weekly", usedPercent: 2, resetsAt: "2026-11-03T12:00:00Z" },
+      ],
+    };
     const agyMain = AccountViewSchema.parse({
       ...state.accounts[0],
       id: "antigravity-main", family: "antigravity", kind: "main", label: "Antigravity CLI login",
@@ -253,6 +261,9 @@ describe("explorer quota panel", () => {
     expect(output).toContain("60%    11-03 20:00    2d");
     expect(output).toContain("Monthly");
     expect(output).toContain("51%    11-08 20:00    7d");
+    expect(output.indexOf("NotebookLM")).toBeGreaterThan(output.indexOf("OpenCode Go"));
+    expect(output).toContain("71%    22:00    2h");
+    expect(output).toContain("98%    11-03 20:00    2d");
 
     const { AccountsSurface } = await import("./accounts-surface");
     const { createZeroSubStore } = await import("./store");
@@ -275,6 +286,28 @@ describe("explorer quota panel", () => {
     delete state.opencodeGo;
     await store.refresh();
     expect(renderText(createElement(AccountsSurface, accountsProps))).not.toContain("OpenCode Go");
+    state.notebooklm = {
+      status: "error", refreshing: false, error: "Unknown / login required",
+      lastSuccessAt: null, lastAttemptAt: "2026-11-01T11:55:00Z", windows: [],
+    };
+    await store.refresh();
+    const nlmErrorText = renderText(createElement(AccountsSurface, accountsProps));
+    expect(nlmErrorText).toContain("NotebookLM");
+    expect(nlmErrorText).toContain("Unknown / login required");
+
+    state.notebooklm = {
+      status: "stale", refreshing: false, error: "Stale / unknown",
+      lastSuccessAt: "2026-11-01T11:55:00Z", lastAttemptAt: "2026-11-01T12:00:00Z",
+      windows: [
+        { id: "five_hour", label: "5-hour", usedPercent: null, resetsAt: null },
+        { id: "weekly", label: "Weekly", usedPercent: 2, resetsAt: null },
+      ],
+    };
+    await store.refresh();
+    const nlmStaleText = renderText(createElement(AccountsSurface, accountsProps));
+    expect(nlmStaleText).toContain("5hUnknown    Unknown");
+    expect(nlmStaleText).toContain("weekly98%    Unknown");
+    expect(nlmStaleText).toContain("Stale / unknown");
     state.antigravity = { ...state.antigravity!, status: "unavailable" };
     await store.refresh();
     expect(renderText(createElement(AccountsSurface, accountsProps))).toContain("Weekly · CLI quotas");

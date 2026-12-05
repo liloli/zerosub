@@ -591,6 +591,16 @@ export const OpenCodeGoViewSchema = AntigravityViewSchema.omit({ groups: true })
 });
 export type OpenCodeGoView = z.infer<typeof OpenCodeGoViewSchema>;
 
+export const NotebookLMWindowSchema = UsageWindowSchema.extend({
+  usedPercent: z.number().nullable(),
+});
+export type NotebookLMWindow = z.infer<typeof NotebookLMWindowSchema>;
+
+export const NotebookLMViewSchema = OpenCodeGoViewSchema.extend({
+  windows: z.array(NotebookLMWindowSchema),
+});
+export type NotebookLMView = z.infer<typeof NotebookLMViewSchema>;
+
 export const ModelPlatformSchema = z.enum(["claude", "codex", "opencode", "antigravity"]);
 export type ModelPlatform = z.infer<typeof ModelPlatformSchema>;
 
@@ -673,6 +683,7 @@ export const StateViewSchema = z.object({
   version: z.literal(1).default(1),
   antigravity: AntigravityViewSchema.optional(),
   opencodeGo: OpenCodeGoViewSchema.optional(),
+  notebooklm: NotebookLMViewSchema.optional(),
   modelUsage: ModelUsageViewSchema.optional(),
   accounts: z.array(AccountViewSchema),
   agents: z.array(AgentRouteSchema),

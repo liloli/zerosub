@@ -24,7 +24,7 @@ export function isWeeklyWindow(item: { minutes?: number | null; id?: string; lab
   return (l === "weekly" || l === "7-day" || l === "seven day") && !l.includes("·");
 }
 
-export function formatWindowForDisplay(item: UsageWindow): { window: UsageWindow; rank: number } {
+export function formatWindowForDisplay<T extends { id: string; label: string; minutes?: number | null }>(item: T): { window: T; rank: number } {
   if (isFiveHourWindow(item)) {
     return { window: { ...item, label: "5h" }, rank: 0 };
   }
@@ -34,7 +34,7 @@ export function formatWindowForDisplay(item: UsageWindow): { window: UsageWindow
   return { window: item, rank: 2 };
 }
 
-export function orderUsageWindows(windows: readonly UsageWindow[]): UsageWindow[] {
+export function orderUsageWindows<T extends { id: string; label: string; minutes?: number | null }>(windows: readonly T[]): T[] {
   return windows
     .map((w, index) => ({ item: formatWindowForDisplay(w), originalIndex: index }))
     .sort((a, b) => a.item.rank - b.item.rank || a.originalIndex - b.originalIndex)
