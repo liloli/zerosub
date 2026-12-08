@@ -176,10 +176,13 @@ describe("explorer quota panel", () => {
     state.notebooklm = {
       status: "ok", refreshing: false, error: null,
       lastSuccessAt: "2026-11-01T11:55:00Z", lastAttemptAt: "2026-11-01T11:55:00Z",
-      windows: [
-        { id: "five_hour", label: "5-hour", usedPercent: 29, resetsAt: "2026-11-01T14:00:00Z" },
-        { id: "weekly", label: "Weekly", usedPercent: 2, resetsAt: "2026-11-03T12:00:00Z" },
-      ],
+      accounts: ["default", "free1", "free2"].map((profile) => ({
+        profile, status: "ok" as const, error: null, lastSuccessAt: "2026-11-01T11:55:00Z",
+        windows: [
+          { id: "five_hour", label: "5-hour", usedPercent: 29, resetsAt: "2026-11-01T14:00:00Z" },
+          { id: "weekly", label: "Weekly", usedPercent: 2, resetsAt: "2026-11-03T12:00:00Z" },
+        ],
+      })),
     };
     const agyMain = AccountViewSchema.parse({
       ...state.accounts[0],
@@ -262,8 +265,11 @@ describe("explorer quota panel", () => {
     expect(output).toContain("Monthly");
     expect(output).toContain("51%    11-08 20:00    7d");
     expect(output.indexOf("NotebookLM")).toBeGreaterThan(output.indexOf("OpenCode Go"));
-    expect(output).toContain("71%    22:00    2h");
-    expect(output).toContain("98%    11-03 20:00    2d");
+    expect(output).toContain("default");
+    expect(output).toContain("free1");
+    expect(output).toContain("free2");
+    expect(output.split("71%    22:00    2h")).toHaveLength(4);
+    expect(output.split("98%    11-03 20:00    2d")).toHaveLength(4);
 
     const { AccountsSurface } = await import("./accounts-surface");
     const { createZeroSubStore } = await import("./store");
@@ -288,26 +294,43 @@ describe("explorer quota panel", () => {
     expect(renderText(createElement(AccountsSurface, accountsProps))).not.toContain("OpenCode Go");
     state.notebooklm = {
       status: "error", refreshing: false, error: "Unknown / login required",
-      lastSuccessAt: null, lastAttemptAt: "2026-11-01T11:55:00Z", windows: [],
+      lastSuccessAt: null, lastAttemptAt: "2026-11-01T11:55:00Z",
+      accounts: ["default", "free1", "free2"].map((profile) => ({
+        profile, status: "error" as const, error: "Unknown / login required", lastSuccessAt: null, windows: [],
+      })),
     };
     await store.refresh();
     const nlmErrorText = renderText(createElement(AccountsSurface, accountsProps));
     expect(nlmErrorText).toContain("NotebookLM");
+    expect(nlmErrorText).toContain("default");
+    expect(nlmErrorText).toContain("free1");
+    expect(nlmErrorText).toContain("free2");
     expect(nlmErrorText).toContain("Unknown / login required");
 
     state.notebooklm = {
-      status: "stale", refreshing: false, error: "Stale / unknown",
+      status: "stale", refreshing: false, error: null,
       lastSuccessAt: "2026-11-01T11:55:00Z", lastAttemptAt: "2026-11-01T12:00:00Z",
-      windows: [
-        { id: "five_hour", label: "5-hour", usedPercent: null, resetsAt: null },
-        { id: "weekly", label: "Weekly", usedPercent: 2, resetsAt: null },
+      accounts: [
+        {
+          profile: "default", status: "stale", error: "Stale / unknown", lastSuccessAt: "2026-11-01T11:55:00Z",
+          windows: [
+            { id: "five_hour", label: "5-hour", usedPercent: null, resetsAt: null },
+            { id: "weekly", label: "Weekly", usedPercent: 2, resetsAt: null },
+          ],
+        },
+        ...["free1", "free2"].map((profile) => ({
+          profile, status: "ok" as const, error: null, lastSuccessAt: "2026-11-01T11:55:00Z",
+          windows: [{ id: "five_hour", label: "5-hour", usedPercent: 29, resetsAt: "2026-11-01T14:00:00Z" }],
+        })),
       ],
     };
     await store.refresh();
     const nlmStaleText = renderText(createElement(AccountsSurface, accountsProps));
-    expect(nlmStaleText).toContain("5hUnknown    Unknown");
-    expect(nlmStaleText).toContain("weekly98%    Unknown");
+    expect(nlmStaleText).toContain("5hunknown");
+    expect(nlmStaleText).toContain("weekly98%");
     expect(nlmStaleText).toContain("Stale / unknown");
+    expect(nlmStaleText).toContain("free15h71%    22:00    2h");
+    expect(nlmStaleText).toContain("free25h71%    22:00    2h");
     state.antigravity = { ...state.antigravity!, status: "unavailable" };
     await store.refresh();
     expect(renderText(createElement(AccountsSurface, accountsProps))).toContain("Weekly · CLI quotas");
@@ -429,13 +452,15 @@ describe("explorer quota panel", () => {
     cleanup();
   });
 
-  it("uses platform icons for ChatGPT, Claude, Antigravity, and OpenCode Go", async () => {
+  it("uses platform icons for ChatGPT, Claude, Antigravity, OpenCode Go, and NotebookLM", async () => {
     const { PLATFORM_INFO } = await import("./platform-icon");
 
     expect(PLATFORM_INFO.codex.label).toBe("ChatGPT");
     expect(PLATFORM_INFO.claude.label).toBe("Claude");
     expect(PLATFORM_INFO.antigravity.label).toBe("Antigravity");
     expect(PLATFORM_INFO.opencode.label).toBe("OpenCode Go");
+    expect(PLATFORM_INFO.notebooklm.label).toBe("NotebookLM");
+    expect(PLATFORM_INFO.notebooklm.uri).toMatch(/^data:image\/png;base64,/);
   });
 
   describe("quota remaining unification and display hierarchy", () => {

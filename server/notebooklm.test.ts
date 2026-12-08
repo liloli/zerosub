@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StateViewSchema } from "../shared/model";
 import { NotebookLMMonitor, parseNotebookLMUsage } from "./notebooklm";
-import type { RunResult } from "./process";
+import type { RunResult, run } from "./process";
 import { Service } from "./service";
 import { StateStore } from "./state";
 
@@ -24,6 +24,9 @@ const okRun = (stdout = JSON.stringify(okPayload())): RunResult => ({
   timedOut: false,
 });
 
+const failedRun = (stdout: string): RunResult => ({ code: 3, stdout, stderr: "", timedOut: false });
+const profileOf = (args: readonly string[]) => args[args.indexOf("--profile") + 1];
+
 let directory: string;
 let cachePath: string;
 let now: number;
@@ -39,8 +42,8 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-function createMonitor(runner: (...args: unknown[]) => Promise<RunResult> = vi.fn(async () => okRun())) {
-  return new NotebookLMMonitor(runner as never, () => now, cachePath, "/tmp/notebooklm_cli.py");
+function createMonitor(runner: typeof run = async () => okRun()) {
+  return new NotebookLMMonitor(runner, () => now, cachePath, "/tmp/notebooklm_cli.py");
 }
 
 describe("NotebookLM usage", () => {
@@ -79,59 +82,68 @@ describe("NotebookLM usage", () => {
     }))).toThrow();
   });
 
-  it("parses ok:false JSON by code without throwing and handles missing code as generic failure", async () => {
+  it("parses ok:false JSON by code without throwing and handles missing code as generic failure", () => {
     const authExpired = JSON.stringify({ ok: false, code: "auth_expired", reason: "Session expired" });
     expect(parseNotebookLMUsage(authExpired)).toEqual({ ok: false, code: "auth_expired" });
     expect(parseNotebookLMUsage(JSON.stringify({ ok: false }))).toEqual({ ok: false, code: "error" });
+  });
 
-    // Existing valid cache should be cleared when auth is invalid (ok: false).
-    await createMonitor().refresh();
-    const subject = createMonitor(vi.fn(async (): Promise<RunResult> => ({
-      code: 3,
-      stdout: authExpired,
-      stderr: "",
-      timedOut: false,
-    })));
-    await subject.start();
-    expect(subject.view()).toMatchObject({
-      status: "error",
-      windows: [],
-      lastSuccessAt: null,
-      error: "Unknown / login required",
-      refreshing: false,
+  it("reads all three configured profiles and keeps their windows separate", async () => {
+    const fiveHourRemaining: Record<string, number> = { default: 70.5, free1: 80, free2: 90 };
+    const runner = vi.fn(async (_command: string, args: readonly string[]) => {
+      const profile = profileOf(args)!;
+      const payload = okPayload();
+      payload.windows.five_hour.remaining_percent = fiveHourRemaining[profile]!;
+      payload.windows.weekly.remaining_percent = fiveHourRemaining[profile]! - 10;
+      return okRun(JSON.stringify(payload));
     });
+    const subject = createMonitor(runner);
+    await subject.refresh();
 
-    // Cached data + rate limit (ok: false) marks stale with Stale / unknown.
-    await createMonitor().refresh();
-    const rateLimited = createMonitor(vi.fn(async (): Promise<RunResult> => ({
-      code: 3,
-      stdout: JSON.stringify({ ok: false, code: "rate_limited", reason: "Rate limited" }),
-      stderr: "",
-      timedOut: false,
-    })));
-    await rateLimited.start();
-    expect(rateLimited.view()).toMatchObject({
-      status: "stale",
-      windows: [
-        { id: "five_hour", label: "5-hour", usedPercent: 29.5, resetsAt: "2026-12-05T12:48:49.000Z" },
-        { id: "weekly", label: "Weekly", usedPercent: 2, resetsAt: "2026-12-09T12:48:49.000Z" },
-      ],
-      error: "Stale / unknown (rate limited)",
-    });
+    expect(subject.view()).toMatchObject({ status: "ok", refreshing: false, error: null });
+    expect(subject.view().accounts.map((account) => ({
+      profile: account.profile,
+      status: account.status,
+      fiveHourUsed: account.windows[0]?.usedPercent,
+      weeklyUsed: account.windows[1]?.usedPercent,
+    }))).toEqual([
+      { profile: "default", status: "ok", fiveHourUsed: 29.5, weeklyUsed: 39.5 },
+      { profile: "free1", status: "ok", fiveHourUsed: 20, weeklyUsed: 30 },
+      { profile: "free2", status: "ok", fiveHourUsed: 10, weeklyUsed: 20 },
+    ]);
+    for (const profile of ["default", "free1", "free2"]) {
+      expect(runner).toHaveBeenCalledWith(
+        "python3",
+        ["/tmp/notebooklm_cli.py", "--profile", profile, "auth", "usage"],
+        { timeoutMs: 30_000 },
+      );
+    }
+    const cached = JSON.parse(await readFile(cachePath, "utf8"));
+    expect(cached.accounts.map((account: { profile: string }) => account.profile)).toEqual(["default", "free1", "free2"]);
+  });
 
-    // Cached data + ok:false without code falls back to generic stale failure.
-    await createMonitor().refresh();
-    const genericFailure = createMonitor(vi.fn(async (): Promise<RunResult> => ({
-      code: 3,
-      stdout: JSON.stringify({ ok: false }),
-      stderr: "",
-      timedOut: false,
-    })));
-    await genericFailure.start();
-    expect(genericFailure.view()).toMatchObject({
-      status: "stale",
-      error: "Stale / unknown",
+  it("marks only the failing profile as logged out and keeps the other two fresh", async () => {
+    const runner = vi.fn(async (_command: string, args: readonly string[]) => {
+      if (profileOf(args) === "free1") {
+        return failedRun(JSON.stringify({ ok: false, code: "auth_expired", reason: "secret-auth-detail" }));
+      }
+      return okRun();
     });
+    const subject = createMonitor(runner);
+    await subject.refresh();
+
+    expect(subject.view().status).toBe("stale");
+    expect(subject.view().accounts.map((account) => ({
+      profile: account.profile,
+      status: account.status,
+      windows: account.windows.length,
+      error: account.error,
+    }))).toEqual([
+      { profile: "default", status: "ok", windows: 2, error: null },
+      { profile: "free1", status: "error", windows: 0, error: "Unknown / login required" },
+      { profile: "free2", status: "ok", windows: 2, error: null },
+    ]);
+    expect(JSON.stringify(subject.view())).not.toContain("secret");
   });
 
   it.each([
@@ -139,67 +151,81 @@ describe("NotebookLM usage", () => {
     ["timeout", { code: null, stdout: "", stderr: "", timedOut: true }],
     ["invalid json", { code: 0, stdout: "not-json-secret", stderr: "", timedOut: false }],
     ["missing binary", { code: null, stdout: "", stderr: "ENOENT", timedOut: false }],
-  ])("handles command failure (%s) safely without leaking output", async (_kind, failure) => {
+  ])("marks every profile unknown when all fail (%s) without leaking output", async (_kind, failure) => {
     const runner = vi.fn(async (): Promise<RunResult> => failure);
     const subject = createMonitor(runner);
     await subject.refresh();
-    expect(subject.view()).toMatchObject({
+    expect(subject.view()).toMatchObject({ status: "error", refreshing: false, error: "Unknown / login required" });
+    expect(subject.view().accounts.map((account) => ({
+      profile: account.profile,
+      status: account.status,
+      windows: account.windows,
+      error: account.error,
+    }))).toEqual(["default", "free1", "free2"].map((profile) => ({
+      profile,
       status: "error",
       windows: [],
-      refreshing: false,
       error: "Unknown / login required",
-    });
+    })));
     expect(JSON.stringify(subject.view())).not.toContain("secret");
     await expect(readFile(cachePath)).rejects.toHaveProperty("code", "ENOENT");
-
-    // Restores cached windows as stale when a prior cache exists and command fails.
-    await createMonitor().refresh();
-    const staleSubject = createMonitor(runner);
-    await staleSubject.start();
-    expect(staleSubject.view()).toMatchObject({
-      status: "stale",
-      windows: [
-        { id: "five_hour", label: "5-hour", usedPercent: 29.5, resetsAt: "2026-12-05T12:48:49.000Z" },
-        { id: "weekly", label: "Weekly", usedPercent: 2, resetsAt: "2026-12-09T12:48:49.000Z" },
-      ],
-      error: "Stale / unknown",
-    });
   });
 
-  it("shares in-flight requests, throttles refreshes, and integrates with Service.view", async () => {
-    let finish!: (value: RunResult) => void;
-    const runner = vi.fn(() => new Promise<RunResult>((resolve) => { finish = resolve; }));
+  it("restores cached windows per profile and clears only an expired login", async () => {
+    await createMonitor().refresh();
+    const runner = vi.fn(async (_command: string, args: readonly string[]) => {
+      const profile = profileOf(args);
+      if (profile === "default") return failedRun(JSON.stringify({ ok: false, code: "rate_limited" }));
+      if (profile === "free1") return failedRun(JSON.stringify({ ok: false, code: "auth_required" }));
+      return okRun();
+    });
+    const subject = createMonitor(runner);
+    await subject.start();
+
+    expect(subject.view().accounts.map((account) => ({
+      profile: account.profile,
+      status: account.status,
+      windows: account.windows.length,
+      error: account.error,
+    }))).toEqual([
+      { profile: "default", status: "stale", windows: 2, error: "Stale / unknown (rate limited)" },
+      { profile: "free1", status: "error", windows: 0, error: "Unknown / login required" },
+      { profile: "free2", status: "ok", windows: 2, error: null },
+    ]);
+    const cached = JSON.parse(await readFile(cachePath, "utf8"));
+    expect(cached.accounts.map((account: { profile: string }) => account.profile)).toEqual(["default", "free2"]);
+  });
+
+  it("shares in-flight refreshes, throttles them, and integrates with Service.view", async () => {
+    const pending: Array<(value: RunResult) => void> = [];
+    const runner = vi.fn(() => new Promise<RunResult>((resolve) => { pending.push(resolve); }));
+    const finishAll = () => pending.splice(0).forEach((resolve) => resolve(okRun()));
     const subject = createMonitor(runner);
 
     const first = subject.refresh();
     expect(subject.refresh(true)).toBe(first);
-    await vi.waitFor(() => expect(runner).toHaveBeenCalledOnce());
-    expect(runner).toHaveBeenCalledWith("python3", ["/tmp/notebooklm_cli.py", "auth", "usage"], { timeoutMs: 30_000 });
-
-    finish(okRun());
+    await vi.waitFor(() => expect(runner).toHaveBeenCalledTimes(3));
+    finishAll();
     await first;
-    const cached = JSON.parse(await readFile(cachePath, "utf8"));
-    expect(cached).toEqual({ fetchedAt: new Date(now).toISOString(), windows: subject.view().windows });
 
-    // Respects 15s manual throttle and 10m automatic throttle.
     now += 14_999;
     await subject.refresh(true);
-    expect(runner).toHaveBeenCalledOnce();
+    expect(runner).toHaveBeenCalledTimes(3);
 
     now += 1;
     const second = subject.refresh(true);
-    await vi.waitFor(() => expect(runner).toHaveBeenCalledTimes(2));
-    finish(okRun());
+    await vi.waitFor(() => expect(runner).toHaveBeenCalledTimes(6));
+    finishAll();
     await second;
 
     now += 599_999;
     await subject.refresh();
-    expect(runner).toHaveBeenCalledTimes(2);
+    expect(runner).toHaveBeenCalledTimes(6);
 
     now += 1;
     const third = subject.refresh();
-    await vi.waitFor(() => expect(runner).toHaveBeenCalledTimes(3));
-    finish(okRun());
+    await vi.waitFor(() => expect(runner).toHaveBeenCalledTimes(9));
+    finishAll();
     await third;
 
     const service = new Service(
@@ -216,7 +242,7 @@ describe("NotebookLM usage", () => {
     );
     const paseo = { agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false, nextCursor: null } }) } } as never;
     const state = await service.view(paseo, false);
-    expect(StateViewSchema.parse(state).notebooklm?.status).toBe("ok");
+    expect(StateViewSchema.parse(state).notebooklm?.accounts.map((account) => account.profile)).toEqual(["default", "free1", "free2"]);
     await service.stop();
   });
 });

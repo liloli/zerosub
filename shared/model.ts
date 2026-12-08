@@ -596,8 +596,17 @@ export const NotebookLMWindowSchema = UsageWindowSchema.extend({
 });
 export type NotebookLMWindow = z.infer<typeof NotebookLMWindowSchema>;
 
-export const NotebookLMViewSchema = OpenCodeGoViewSchema.extend({
+export const NotebookLMAccountSchema = z.object({
+  profile: z.string(),
+  status: z.enum(["loading", "ok", "stale", "error"]),
   windows: z.array(NotebookLMWindowSchema),
+  lastSuccessAt: z.string().nullable(),
+  error: z.string().nullable(),
+});
+export type NotebookLMAccount = z.infer<typeof NotebookLMAccountSchema>;
+
+export const NotebookLMViewSchema = OpenCodeGoViewSchema.omit({ windows: true }).extend({
+  accounts: z.array(NotebookLMAccountSchema),
 });
 export type NotebookLMView = z.infer<typeof NotebookLMViewSchema>;
 

@@ -14,7 +14,11 @@ export const ANTIGRAVITY_ICON_URI =
 export const OPENCODE_ICON_URI =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAlElEQVR4AeyWUQqAMAxD1ZN5E/Vk6k28mSaf/SiVWdFCJPkYxNA9BtvQffz9doARYOZksxOVVh6BCbE12exEpZU3gE29uNIApQhsOAr9TTOLaKxSBOLtNCREQAREQAREQARKEeAr+cSFd8fMIhqrFIF4Ow0JEfAI7KC5JJudqLTyBjgQ48s20+xErZU3gE09WEW/XgAAAP//N164DgAAAAZJREFUAwBV0ThB0L4GBAAAAABJRU5ErkJggg==";
 
-export type PlatformType = Extract<Family, "codex" | "claude"> | "antigravity" | "opencodeGo" | "opencode";
+// Rasterized at 32px from images/notebooklm-icon.svg for React Native's Image source.
+export const NOTEBOOKLM_ICON_URI =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAADL0lEQVR4nOyXV2gVQRSG/8RgSxQsxEJMULzBjg1R7EHFgmhsb0bxQXxQFIVEBEURX4QoNsSA6Ju9oCCWF5WIGkWwgjVXEoygUVFCLNH4H8+sd5i7d7MrSF7yw8c9szO7e+bMmTN709HMSkczq8WBDERTV7KIxIwtNJJa8p48JcfJh7APTAs5pogsI+ND3POLXCNl5ChCPDxIE8leMgj/prtkJbmNiA5Ibmwn63z6rkJD/ZI8g864O8khU8kYn3u2kM0I6UAWOUZmWtcayEFSSp4jWJIXMuti0s66LsuxhHwPckBmfolMsa6dJyvIG0RTT+P0dOvaKbLAHtTKuWkrWWq1S6Cz+YLoknskkrlkqLk2gHwmt7xBdgRk/S5b7TVkFzSMkoQDSX8ymHwlNdBcOEfiCNYBstzYkjOSJxW2AxL6+0hk+w6yiWyEJmJT9eIeWU+upOiX558khaZdDt3SfythkfXySvLE/JYgXLEaDo2eRCPbp19mvRharETjyCwxvAjIdooZW8Lb1rn5LDlELpKf0G3X28xiLhltjZdknQOtAa5kWXca+4Y4Ig5IYjyGv9el5oYaBGsh2UO6mXYdGQHNEVttoFHIMu1sWYJCnwfWQ6tgcYiXi06QkeSRaWdCo9beGfcNGkVPs8WBSc4gmbmEsNy0ZVYSYql0QaW72jyr2rT7QZPY1QXLLhAHejgDtkH38BnoqfaW3CRV5BM0myfAX3Iq2hFdjcSyeHpo2XnigJu1M8wLJbk6OX0dyXzoaSdVLgvJkuTbZ2ypIauc/rhl95KQSlYHfZh8JC+gyZrp9L2Ghj3uXO+LxJkhv/lOv+RCa9KQnuLl76Dh60M6k1GkAxkCLdf1ZlweOQ3Nblvi8Ctjx5DY4p5+mN8Mv5fLNhlLdkOLkSf58pH1kwo5D5qsomHQKujqjmXnI4VcB+ShssZNHbmyldZa7Q1Izpe4ZecipAP7yXWEkxxUXrWT9Zzm9NdadheEdKAM0XTYsgucvjDfm0kHzQNEU4VlxwLGpYVxoA7RVWXZOQHjGhHgwGRjNyC6aq37652+I0hEqNLpk2L352ss1Dr9T7X8N/wNAAD///5UHWgAAAAGSURBVAMA/L6eWD9gbzkAAAAASUVORK5CYII=";
+
+export type PlatformType = Extract<Family, "codex" | "claude"> | "antigravity" | "opencodeGo" | "opencode" | "notebooklm";
 
 export interface PlatformIconInfo {
   label: string;
@@ -32,6 +36,7 @@ export const PLATFORM_INFO: Record<PlatformType, PlatformIconInfo> = {
   antigravity: { label: "Antigravity", uri: ANTIGRAVITY_ICON_URI },
   opencodeGo: { label: "OpenCode Go", uri: OPENCODE_ICON_URI },
   opencode: { label: "OpenCode Go", uri: OPENCODE_ICON_URI },
+  notebooklm: { label: "NotebookLM", uri: NOTEBOOKLM_ICON_URI },
 };
 
 export function PlatformIcon({

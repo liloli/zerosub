@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { NotebookLMViewSchema, type NotebookLMView } from "../shared/model";
+import { NotebookLMAccountSchema, NotebookLMViewSchema, type NotebookLMAccount, type NotebookLMView } from "../shared/model";
 import { readJson, writeJsonAtomic } from "./json-file";
 import { dataDir } from "./paths";
 import { run } from "./process";
@@ -9,6 +9,7 @@ import { run } from "./process";
 const REFRESH_MS = 10 * 60_000;
 const MANUAL_THROTTLE_MS = 15_000;
 const DEFAULT_SCRIPT = join(homedir(), ".agents", "skills", "notebooklm", "scripts", "notebooklm_cli.py");
+const DEFAULT_PROFILES = ["default", "free1", "free2"] as const;
 
 const WindowSchema = z.object({
   remaining_percent: z.number().finite().min(0).max(100),
@@ -25,12 +26,15 @@ const SuccessPayloadSchema = z.object({
 });
 
 const CacheSchema = z.object({
-  fetchedAt: z.string().datetime(),
-  windows: NotebookLMViewSchema.shape.windows,
+  accounts: z.array(z.object({
+    profile: z.string(),
+    fetchedAt: z.string().datetime(),
+    windows: NotebookLMAccountSchema.shape.windows,
+  })),
 });
 
 export type NotebookLMParseResult =
-  | { ok: true; windows: NotebookLMView["windows"] }
+  | { ok: true; windows: NotebookLMAccount["windows"] }
   | { ok: false; code: string };
 
 /** Parses the last JSON line from `notebooklm_cli.py auth usage` into ZeroSub `UsageWindow`s. */
@@ -47,7 +51,7 @@ export function parseNotebookLMUsage(stdout: string): NotebookLMParseResult {
   }
 
   const parsed = SuccessPayloadSchema.parse(raw);
-  const windows: NotebookLMView["windows"] = [];
+  const windows: NotebookLMAccount["windows"] = [];
   let validCount = 0;
   for (const [id, label] of [["five_hour", "5-hour"], ["weekly", "Weekly"]] as const) {
     const entry = parsed.windows[id];
@@ -68,16 +72,30 @@ export function parseNotebookLMUsage(stdout: string): NotebookLMParseResult {
   return { ok: true, windows };
 }
 
+function failedAccount(account: NotebookLMAccount, code?: string): NotebookLMAccount {
+  const authInvalid = code === "auth_expired" || code === "auth_required";
+  const keepCache = !authInvalid && account.lastSuccessAt !== null;
+  return {
+    profile: account.profile,
+    status: keepCache ? "stale" : "error",
+    windows: keepCache ? account.windows : [],
+    lastSuccessAt: keepCache ? account.lastSuccessAt : null,
+    error: keepCache
+      ? code === "rate_limited" ? "Stale / unknown (rate limited)" : "Stale / unknown"
+      : "Unknown / login required",
+  };
+}
+
+function latestSuccess(accounts: readonly NotebookLMAccount[]): string | null {
+  return accounts.reduce<string | null>((latest, account) => {
+    if (!account.lastSuccessAt) return latest;
+    return !latest || Date.parse(account.lastSuccessAt) > Date.parse(latest) ? account.lastSuccessAt : latest;
+  }, null);
+}
+
 /** Read-only NotebookLM quota monitor; never participates in account routing. */
 export class NotebookLMMonitor {
-  private state: NotebookLMView = {
-    status: "loading",
-    refreshing: false,
-    windows: [],
-    lastSuccessAt: null,
-    lastAttemptAt: null,
-    error: null,
-  };
+  private state: NotebookLMView;
   private inFlight: Promise<void> | null = null;
 
   constructor(
@@ -85,7 +103,17 @@ export class NotebookLMMonitor {
     private readonly now = Date.now,
     private readonly path = join(dataDir(), "notebooklm-usage.json"),
     private readonly scriptPath = DEFAULT_SCRIPT,
-  ) {}
+    profiles: readonly string[] = DEFAULT_PROFILES,
+  ) {
+    this.state = {
+      status: "loading",
+      refreshing: false,
+      accounts: profiles.map((profile) => ({ profile, status: "loading", windows: [], lastSuccessAt: null, error: null })),
+      lastSuccessAt: null,
+      lastAttemptAt: null,
+      error: null,
+    };
+  }
 
   view(): NotebookLMView {
     return { ...this.state };
@@ -95,7 +123,17 @@ export class NotebookLMMonitor {
     try {
       const cached = CacheSchema.safeParse(await readJson(this.path));
       if (cached.success) {
-        this.state = { ...this.state, status: "stale", windows: cached.data.windows, lastSuccessAt: cached.data.fetchedAt };
+        const accounts = this.state.accounts.map((account) => {
+          const entry = cached.data.accounts.find((candidate) => candidate.profile === account.profile);
+          return entry ? {
+            ...account,
+            status: "stale" as const,
+            windows: entry.windows,
+            lastSuccessAt: entry.fetchedAt,
+            error: "Stale / unknown",
+          } : account;
+        });
+        this.state = { ...this.state, status: "stale", accounts, lastSuccessAt: latestSuccess(accounts) };
       }
     } catch { /* A failed cache read must not prevent a fresh request. */ }
     await this.refresh();
@@ -116,33 +154,55 @@ export class NotebookLMMonitor {
     return this.inFlight;
   }
 
-  private async fetch(): Promise<void> {
+  private async fetchAccount(account: NotebookLMAccount): Promise<NotebookLMAccount> {
     try {
-      const result = await this.runner("python3", [this.scriptPath, "auth", "usage"], { timeoutMs: 30_000 });
+      const result = await this.runner(
+        "python3",
+        [this.scriptPath, "--profile", account.profile, "auth", "usage"],
+        { timeoutMs: 30_000 },
+      );
       if (result.timedOut || (result.code !== 0 && result.code !== 3)) {
         throw new Error("NotebookLM usage command failed.");
       }
       const parsed = parseNotebookLMUsage(result.stdout);
-      if (!parsed.ok) {
-        if (parsed.code === "rate_limited" && this.state.lastSuccessAt) {
-          this.state = { ...this.state, status: "stale", error: "Stale / unknown (rate limited)" };
-        } else if (parsed.code === "auth_expired" || parsed.code === "auth_required") {
-          this.state = { ...this.state, status: "error", windows: [], lastSuccessAt: null, error: "Unknown / login required" };
-        } else if (this.state.lastSuccessAt) {
-          this.state = { ...this.state, status: "stale", error: "Stale / unknown" };
-        } else {
-          this.state = { ...this.state, status: "error", windows: [], lastSuccessAt: null, error: "Unknown / login required" };
-        }
-        return;
-      }
-      if (result.code !== 0) {
-        throw new Error("NotebookLM usage command failed.");
-      }
-      const fetchedAt = new Date(this.now()).toISOString();
-      await writeJsonAtomic(this.path, { fetchedAt, windows: parsed.windows });
-      this.state = { ...this.state, status: "ok", windows: parsed.windows, lastSuccessAt: fetchedAt, error: null };
+      if (!parsed.ok) return failedAccount(account, parsed.code);
+      if (result.code !== 0) throw new Error("NotebookLM usage command failed.");
+      return {
+        profile: account.profile,
+        status: "ok",
+        windows: parsed.windows,
+        lastSuccessAt: new Date(this.now()).toISOString(),
+        error: null,
+      };
     } catch {
       // Never expose raw stdout/stderr: exceptions or CLI warnings can contain environment details.
+      return failedAccount(account);
+    }
+  }
+
+  private async fetch(): Promise<void> {
+    try {
+      const accounts = await Promise.all(this.state.accounts.map((account) => this.fetchAccount(account)));
+      const lastSuccessAt = latestSuccess(accounts);
+      const status = accounts.every((account) => account.status === "ok")
+        ? "ok"
+        : lastSuccessAt ? "stale" : "error";
+      this.state = {
+        ...this.state,
+        status,
+        accounts,
+        lastSuccessAt,
+        error: status === "error" ? "Unknown / login required" : null,
+      };
+      const cachedAccounts = accounts.flatMap((account) => account.lastSuccessAt ? [{
+        profile: account.profile,
+        fetchedAt: account.lastSuccessAt,
+        windows: account.windows,
+      }] : []);
+      if (cachedAccounts.length > 0) {
+        await writeJsonAtomic(this.path, { accounts: cachedAccounts });
+      }
+    } catch {
       this.state = {
         ...this.state,
         status: this.state.lastSuccessAt ? "stale" : "error",
