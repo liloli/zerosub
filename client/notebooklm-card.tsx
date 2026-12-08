@@ -34,7 +34,7 @@ export function NotebookLMCard({
       <View style={{ gap: isPanel ? (compact ? 8 : 10) : 12 }}>
         {usage.accounts.map((account) => (
           <View key={account.profile} style={{ gap: 6 }}>
-            <Text style={[text.small, { color: theme.colors.foreground }]}>{account.profile}</Text>
+            <Text style={[text.small, { color: theme.colors.foreground }]}>{account.label}</Text>
             <View style={{ gap: compact ? 6 : 8, opacity: account.status === "stale" ? 0.55 : 1 }}>
               {account.windows.length > 0 ? (
                 orderUsageWindows(account.windows).map((limit) => (

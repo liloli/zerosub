@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -43,7 +43,13 @@ afterEach(async () => {
 });
 
 function createMonitor(runner: typeof run = async () => okRun()) {
-  return new NotebookLMMonitor(runner, () => now, cachePath, "/tmp/notebooklm_cli.py");
+  return new NotebookLMMonitor(runner, () => now, cachePath, "/tmp/notebooklm_cli.py", undefined, join(directory, "profiles"));
+}
+
+async function writeProfileEmail(profile: string, email: string) {
+  const root = join(directory, "profiles", profile);
+  await mkdir(root, { recursive: true });
+  await writeFile(join(root, "storage_state.json"), JSON.stringify({ notebooklm: { account: { email } } }));
 }
 
 describe("NotebookLM usage", () => {
@@ -88,7 +94,12 @@ describe("NotebookLM usage", () => {
     expect(parseNotebookLMUsage(JSON.stringify({ ok: false }))).toEqual({ ok: false, code: "error" });
   });
 
-  it("reads all three configured profiles and keeps their windows separate", async () => {
+  it("reads all three configured profiles and keeps their account names and windows separate", async () => {
+    await Promise.all([
+      writeProfileEmail("default", "alice@example.com"),
+      writeProfileEmail("free1", "bob@example.com"),
+      writeProfileEmail("free2", "carol@example.com"),
+    ]);
     const fiveHourRemaining: Record<string, number> = { default: 70.5, free1: 80, free2: 90 };
     const runner = vi.fn(async (_command: string, args: readonly string[]) => {
       const profile = profileOf(args)!;
@@ -103,13 +114,14 @@ describe("NotebookLM usage", () => {
     expect(subject.view()).toMatchObject({ status: "ok", refreshing: false, error: null });
     expect(subject.view().accounts.map((account) => ({
       profile: account.profile,
+      label: account.label,
       status: account.status,
       fiveHourUsed: account.windows[0]?.usedPercent,
       weeklyUsed: account.windows[1]?.usedPercent,
     }))).toEqual([
-      { profile: "default", status: "ok", fiveHourUsed: 29.5, weeklyUsed: 39.5 },
-      { profile: "free1", status: "ok", fiveHourUsed: 20, weeklyUsed: 30 },
-      { profile: "free2", status: "ok", fiveHourUsed: 10, weeklyUsed: 20 },
+      { profile: "default", label: "alice", status: "ok", fiveHourUsed: 29.5, weeklyUsed: 39.5 },
+      { profile: "free1", label: "bob", status: "ok", fiveHourUsed: 20, weeklyUsed: 30 },
+      { profile: "free2", label: "carol", status: "ok", fiveHourUsed: 10, weeklyUsed: 20 },
     ]);
     for (const profile of ["default", "free1", "free2"]) {
       expect(runner).toHaveBeenCalledWith(
@@ -158,11 +170,13 @@ describe("NotebookLM usage", () => {
     expect(subject.view()).toMatchObject({ status: "error", refreshing: false, error: "Unknown / login required" });
     expect(subject.view().accounts.map((account) => ({
       profile: account.profile,
+      label: account.label,
       status: account.status,
       windows: account.windows,
       error: account.error,
     }))).toEqual(["default", "free1", "free2"].map((profile) => ({
       profile,
+      label: profile,
       status: "error",
       windows: [],
       error: "Unknown / login required",

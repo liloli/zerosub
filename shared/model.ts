@@ -598,6 +598,7 @@ export type NotebookLMWindow = z.infer<typeof NotebookLMWindowSchema>;
 
 export const NotebookLMAccountSchema = z.object({
   profile: z.string(),
+  label: z.string(),
   status: z.enum(["loading", "ok", "stale", "error"]),
   windows: z.array(NotebookLMWindowSchema),
   lastSuccessAt: z.string().nullable(),

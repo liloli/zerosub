@@ -58,6 +58,12 @@ vi.mock("@getpaseo/plugin/client/ui", () => ({
 
 import contribute from "../index.client";
 
+const NOTEBOOKLM_LABELS: Record<string, string> = {
+  default: "alice",
+  free1: "bob",
+  free2: "carol",
+};
+
 const THEME: PluginWorkspacePanelProps["theme"] = {
   colors: {
     surface0: "#111111",
@@ -177,7 +183,7 @@ describe("explorer quota panel", () => {
       status: "ok", refreshing: false, error: null,
       lastSuccessAt: "2026-11-01T11:55:00Z", lastAttemptAt: "2026-11-01T11:55:00Z",
       accounts: ["default", "free1", "free2"].map((profile) => ({
-        profile, status: "ok" as const, error: null, lastSuccessAt: "2026-11-01T11:55:00Z",
+        profile, label: NOTEBOOKLM_LABELS[profile]!, status: "ok" as const, error: null, lastSuccessAt: "2026-11-01T11:55:00Z",
         windows: [
           { id: "five_hour", label: "5-hour", usedPercent: 29, resetsAt: "2026-11-01T14:00:00Z" },
           { id: "weekly", label: "Weekly", usedPercent: 2, resetsAt: "2026-11-03T12:00:00Z" },
@@ -265,9 +271,11 @@ describe("explorer quota panel", () => {
     expect(output).toContain("Monthly");
     expect(output).toContain("51%    11-08 20:00    7d");
     expect(output.indexOf("NotebookLM")).toBeGreaterThan(output.indexOf("OpenCode Go"));
-    expect(output).toContain("default");
-    expect(output).toContain("free1");
-    expect(output).toContain("free2");
+    expect(output).toContain("alice");
+    expect(output).toContain("bob");
+    expect(output).toContain("carol");
+    expect(output).not.toContain("free1");
+    expect(output).not.toContain("free2");
     expect(output.split("71%    22:00    2h")).toHaveLength(4);
     expect(output.split("98%    11-03 20:00    2d")).toHaveLength(4);
 
@@ -296,7 +304,7 @@ describe("explorer quota panel", () => {
       status: "error", refreshing: false, error: "Unknown / login required",
       lastSuccessAt: null, lastAttemptAt: "2026-11-01T11:55:00Z",
       accounts: ["default", "free1", "free2"].map((profile) => ({
-        profile, status: "error" as const, error: "Unknown / login required", lastSuccessAt: null, windows: [],
+        profile, label: profile, status: "error" as const, error: "Unknown / login required", lastSuccessAt: null, windows: [],
       })),
     };
     await store.refresh();
@@ -312,14 +320,14 @@ describe("explorer quota panel", () => {
       lastSuccessAt: "2026-11-01T11:55:00Z", lastAttemptAt: "2026-11-01T12:00:00Z",
       accounts: [
         {
-          profile: "default", status: "stale", error: "Stale / unknown", lastSuccessAt: "2026-11-01T11:55:00Z",
+          profile: "default", label: "alice", status: "stale", error: "Stale / unknown", lastSuccessAt: "2026-11-01T11:55:00Z",
           windows: [
             { id: "five_hour", label: "5-hour", usedPercent: null, resetsAt: null },
             { id: "weekly", label: "Weekly", usedPercent: 2, resetsAt: null },
           ],
         },
         ...["free1", "free2"].map((profile) => ({
-          profile, status: "ok" as const, error: null, lastSuccessAt: "2026-11-01T11:55:00Z",
+          profile, label: NOTEBOOKLM_LABELS[profile]!, status: "ok" as const, error: null, lastSuccessAt: "2026-11-01T11:55:00Z",
           windows: [{ id: "five_hour", label: "5-hour", usedPercent: 29, resetsAt: "2026-11-01T14:00:00Z" }],
         })),
       ],
@@ -329,8 +337,8 @@ describe("explorer quota panel", () => {
     expect(nlmStaleText).toContain("5hunknown");
     expect(nlmStaleText).toContain("weekly98%");
     expect(nlmStaleText).toContain("Stale / unknown");
-    expect(nlmStaleText).toContain("free15h71%    22:00    2h");
-    expect(nlmStaleText).toContain("free25h71%    22:00    2h");
+    expect(nlmStaleText).toContain("bob5h71%    22:00    2h");
+    expect(nlmStaleText).toContain("carol5h71%    22:00    2h");
     state.antigravity = { ...state.antigravity!, status: "unavailable" };
     await store.refresh();
     expect(renderText(createElement(AccountsSurface, accountsProps))).toContain("Weekly · CLI quotas");

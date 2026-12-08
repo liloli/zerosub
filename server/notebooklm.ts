@@ -9,7 +9,14 @@ import { run } from "./process";
 const REFRESH_MS = 10 * 60_000;
 const MANUAL_THROTTLE_MS = 15_000;
 const DEFAULT_SCRIPT = join(homedir(), ".agents", "skills", "notebooklm", "scripts", "notebooklm_cli.py");
+const DEFAULT_PROFILES_ROOT = join(homedir(), ".local", "share", "notebooklm", "profiles");
 const DEFAULT_PROFILES = ["default", "free1", "free2"] as const;
+
+const StorageSchema = z.object({
+  notebooklm: z.object({
+    account: z.object({ email: z.string().optional() }).optional(),
+  }).optional(),
+});
 
 const WindowSchema = z.object({
   remaining_percent: z.number().finite().min(0).max(100),
@@ -77,6 +84,7 @@ function failedAccount(account: NotebookLMAccount, code?: string): NotebookLMAcc
   const keepCache = !authInvalid && account.lastSuccessAt !== null;
   return {
     profile: account.profile,
+    label: account.label,
     status: keepCache ? "stale" : "error",
     windows: keepCache ? account.windows : [],
     lastSuccessAt: keepCache ? account.lastSuccessAt : null,
@@ -104,11 +112,12 @@ export class NotebookLMMonitor {
     private readonly path = join(dataDir(), "notebooklm-usage.json"),
     private readonly scriptPath = DEFAULT_SCRIPT,
     profiles: readonly string[] = DEFAULT_PROFILES,
+    private readonly profilesRoot = DEFAULT_PROFILES_ROOT,
   ) {
     this.state = {
       status: "loading",
       refreshing: false,
-      accounts: profiles.map((profile) => ({ profile, status: "loading", windows: [], lastSuccessAt: null, error: null })),
+      accounts: profiles.map((profile) => ({ profile, label: profile, status: "loading", windows: [], lastSuccessAt: null, error: null })),
       lastSuccessAt: null,
       lastAttemptAt: null,
       error: null,
@@ -154,7 +163,18 @@ export class NotebookLMMonitor {
     return this.inFlight;
   }
 
+  private async accountLabel(account: NotebookLMAccount): Promise<NotebookLMAccount> {
+    try {
+      const storage = StorageSchema.parse(await readJson(join(this.profilesRoot, account.profile, "storage_state.json")));
+      const email = storage.notebooklm?.account?.email?.trim();
+      return { ...account, label: email ? email.split("@")[0] || email : account.profile };
+    } catch {
+      return { ...account, label: account.profile };
+    }
+  }
+
   private async fetchAccount(account: NotebookLMAccount): Promise<NotebookLMAccount> {
+    account = await this.accountLabel(account);
     try {
       const result = await this.runner(
         "python3",
@@ -169,6 +189,7 @@ export class NotebookLMMonitor {
       if (result.code !== 0) throw new Error("NotebookLM usage command failed.");
       return {
         profile: account.profile,
+        label: account.label,
         status: "ok",
         windows: parsed.windows,
         lastSuccessAt: new Date(this.now()).toISOString(),
