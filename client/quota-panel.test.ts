@@ -257,27 +257,31 @@ describe("explorer quota panel", () => {
     expect(output).toContain("work-claude");
     expect(output).toContain("🟢");
     expect(output).toContain("5h");
-    expect(output).toContain("66%    22:00    2h");
+    expect(output).toContain("66%  2h");
+    expect(output).not.toContain("22:00");
     expect(output).toContain("weekly");
-    expect(output).toContain("28%    11-03 20:00    2d");
+    expect(output).toContain("28%  2d");
+    expect(output).not.toContain("11-03 20:00");
     expect(output).toContain("Antigravity");
     expect(output).toContain("Gemini Pro");
     expect(output).not.toContain("Antigravity CLI login");
     expect(output).toContain("Isolated AGY");
-    expect(output).toContain("80%    11-02 00:00    4h");
+    expect(output).toContain("80%  4h");
+    expect(output).not.toContain("11-02 00:00");
     expect(output.indexOf("OpenCode Go")).toBeGreaterThan(output.indexOf("Antigravity"));
-    expect(output).toContain("100%    22:00    2h");
-    expect(output).toContain("60%    11-03 20:00    2d");
+    expect(output).toContain("100%  2h");
+    expect(output).toContain("60%  2d");
     expect(output).toContain("Monthly");
-    expect(output).toContain("51%    11-08 20:00    7d");
+    expect(output).toContain("51%  7d");
+    expect(output).not.toContain("11-08 20:00");
     expect(output.indexOf("NotebookLM")).toBeGreaterThan(output.indexOf("OpenCode Go"));
     expect(output).toContain("alice");
     expect(output).toContain("bob");
     expect(output).toContain("carol");
     expect(output).not.toContain("free1");
     expect(output).not.toContain("free2");
-    expect(output.split("71%    22:00    2h")).toHaveLength(4);
-    expect(output.split("98%    11-03 20:00    2d")).toHaveLength(4);
+    expect(output.split("71%  2h")).toHaveLength(4);
+    expect(output.split("98%  2d")).toHaveLength(4);
 
     const { AccountsSurface } = await import("./accounts-surface");
     const { createZeroSubStore } = await import("./store");
@@ -579,6 +583,175 @@ describe("explorer quota panel", () => {
       expect(unknownRemText).toContain("unknown");
       expect(unknownRemText).not.toContain("100%");
       expect(unknownRemText).not.toContain("left");
+    });
+
+    it("compact QuotaBar omits clock date/time, keeps remaining duration, and preserves now", async () => {
+      const { UsageBar, QuotaBar } = await import("./ui");
+      const compactBar = createElement(UsageBar, {
+        theme: THEME,
+        limit: { id: "monthly", label: "Monthly", usedPercent: 39, resetsAt: "2026-11-08T12:00:00Z" },
+        compact: true,
+      });
+      const compactText = renderText(compactBar);
+      expect(compactText).toContain("Monthly");
+      expect(compactText).toContain("61%  7d");
+      expect(compactText).not.toContain("11-08");
+      expect(compactText).not.toContain("20:00");
+
+      const nowBar = createElement(QuotaBar, {
+        theme: THEME,
+        label: "5h",
+        remainingPercent: 50,
+        resetsAt: "2026-11-01T11:55:00Z",
+        compact: true,
+      });
+      expect(renderText(nowBar)).toContain("50%  now");
+    });
+
+    it("pairs quota bars in two half-width columns when wide enough and stacks when narrow", async () => {
+      const { QUOTA_TWO_COLUMN_MIN_WIDTH, QuotaBarGrid, shouldUseTwoColumns } = await import("./ui");
+      expect(shouldUseTwoColumns(null)).toBe(true);
+      expect(shouldUseTwoColumns(290)).toBe(true);
+      expect(shouldUseTwoColumns(QUOTA_TWO_COLUMN_MIN_WIDTH)).toBe(true);
+      expect(shouldUseTwoColumns(QUOTA_TWO_COLUMN_MIN_WIDTH - 1)).toBe(false);
+      expect(shouldUseTwoColumns(200)).toBe(false);
+
+      const expandTree = (node: unknown): unknown => {
+        if (Array.isArray(node)) return node.map(expandTree);
+        if (node && typeof node === "object" && "type" in node && "props" in node) {
+          const el = node as { type: unknown; props: Record<string, unknown> };
+          if (typeof el.type === "function") {
+            return expandTree((el.type as (p: Record<string, unknown>) => unknown)(el.props));
+          }
+          return { ...el, props: { ...el.props, children: expandTree(el.props.children) } };
+        }
+        return node;
+      };
+
+      const items = [
+        createElement("Text", { key: "1" }, "5h"),
+        createElement("Text", { key: "2" }, "weekly"),
+        createElement("Text", { key: "3" }, "Monthly"),
+      ];
+
+      const twoColTree = expandTree(createElement(QuotaBarGrid, { items, twoColumns: true })) as {
+        props: { children: Array<{ props: { style: Record<string, unknown>; children: unknown[] } }> };
+      };
+      expect(twoColTree.props.children).toHaveLength(2);
+      expect(twoColTree.props.children[0]!.props.style.flexDirection).toBe("row");
+      expect(twoColTree.props.children[1]!.props.style.flexDirection).toBe("row");
+      expect(twoColTree.props.children[1]!.props.children).toHaveLength(2);
+
+      const stackedTree = expandTree(createElement(QuotaBarGrid, { items, twoColumns: false })) as {
+        props: { style: Record<string, unknown>; children: unknown[] };
+      };
+      expect(stackedTree.props.style.flexDirection).toBeUndefined();
+      expect(stackedTree.props.children).toHaveLength(3);
+    });
+
+    it("draws dividers only between different platforms and omits card borders/backgrounds in QuotaPanel", async () => {
+      const makeAccount = (id: string, family: "claude" | "codex", label: string) => AccountViewSchema.parse({
+        id,
+        family,
+        label,
+        kind: "managed",
+        email: `${id}@example.com`,
+        plan: "pro",
+        organization: null,
+        status: "ready",
+        isDefault: false,
+        limitedUntil: null,
+        usage: {
+          fetchedAt: "2026-11-01T11:58:00Z",
+          windows: [
+            { id: "five_hour", label: "5-hour", usedPercent: 10, resetsAt: "2026-11-01T14:00:00Z" },
+            { id: "seven_day", label: "Weekly", usedPercent: 20, resetsAt: "2026-11-03T12:00:00Z" },
+          ],
+          error: null,
+          cached: false,
+          resets: null,
+          credits: null,
+        },
+        agentCount: 0,
+        home: null,
+      });
+
+      const state = StateViewSchema.parse({
+        accounts: [
+          makeAccount("gpt-1", "codex", "gpt-one"),
+          makeAccount("gpt-2", "codex", "gpt-two"),
+          makeAccount("claude-1", "claude", "claude-one"),
+          makeAccount("claude-2", "claude", "claude-two"),
+        ],
+        antigravity: {
+          status: "ok", refreshing: false, lastSuccessAt: "2026-11-01T11:55:00Z", lastAttemptAt: "2026-11-01T11:55:00Z", error: null,
+          groups: [{ name: "Gemini Models", buckets: [{ id: "g-5h", label: "5-hour", window: "5h", remainingPercent: 90, resetsAt: null }] }],
+        },
+        agents: [],
+        logins: [],
+        providers: { claude: "claude", codex: "codex" },
+        canReopen: true,
+        browserSignIn: true,
+        showComposerPill: false,
+        warnings: [],
+      });
+      state.opencodeGo = {
+        status: "ok", refreshing: false, error: null, lastSuccessAt: "2026-11-01T11:55:00Z", lastAttemptAt: "2026-11-01T11:55:00Z",
+        windows: [{ id: "rolling", label: "5-hour", usedPercent: 5, resetsAt: null }],
+      };
+      state.notebooklm = {
+        status: "ok", refreshing: false, error: null, lastSuccessAt: "2026-11-01T11:55:00Z", lastAttemptAt: "2026-11-01T11:55:00Z",
+        accounts: [{ profile: "default", label: "alice", status: "ok", error: null, lastSuccessAt: "2026-11-01T11:55:00Z", windows: [] }],
+      };
+
+      const { QuotaPanel } = await import("./quota-panel");
+      const { createZeroSubStore } = await import("./store");
+      const rpc = vi.fn().mockResolvedValue(state);
+      const store = createZeroSubStore({
+        rpc,
+        paseo: { agents: { list: async () => ({ subscription: { subscribe: () => undefined } }) } },
+      } as unknown as PluginClientContext);
+      await store.refresh();
+
+      const collectViews = (node: unknown, out: Array<Record<string, unknown>> = []): Array<Record<string, unknown>> => {
+        if (Array.isArray(node)) {
+          for (const item of node) collectViews(item, out);
+          return out;
+        }
+        if (node && typeof node === "object") {
+          if ("type" in node && "props" in node) {
+            const el = node as { type: unknown; props: Record<string, unknown> };
+            if (typeof el.type === "function") {
+              return collectViews((el.type as (p: Record<string, unknown>) => unknown)(el.props), out);
+            }
+          }
+          if ("hostType" in node && "props" in node) {
+            const host = node as { hostType: string; props: Record<string, unknown> };
+            if (host.hostType === "View" && host.props.style && typeof host.props.style === "object") {
+              out.push(host.props.style as Record<string, unknown>);
+            }
+            collectViews(host.props.children, out);
+          }
+        }
+        return out;
+      };
+
+      const views = collectViews(createElement(QuotaPanel, {
+        context: "workspace",
+        workspaceId: "ws-1",
+        theme: THEME,
+        host: { id: "local", label: "Local" },
+        layout: { compact: true, platform: "web" },
+        store,
+      }));
+      store.stop();
+
+      // 5 platforms (codex, claude, antigravity, opencode, notebooklm) -> 4 dividers between them, none between same-platform accounts.
+      const dividers = views.filter((style) => style.height === 1 && style.backgroundColor === THEME.colors.border);
+      expect(dividers).toHaveLength(4);
+      // No card borders or card background boxes in QuotaPanel.
+      expect(views.filter((style) => style.borderWidth === 1)).toHaveLength(0);
+      expect(views.filter((style) => style.backgroundColor === THEME.colors.surface1)).toHaveLength(0);
     });
   });
 });

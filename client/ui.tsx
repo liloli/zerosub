@@ -308,16 +308,53 @@ export function quotaRemainingPercent(
   return Math.max(0, Math.min(100, val));
 }
 
+export const QUOTA_TWO_COLUMN_MIN_WIDTH = 260;
+
+export function shouldUseTwoColumns(width: number | null): boolean {
+  return width === null || width >= QUOTA_TWO_COLUMN_MIN_WIDTH;
+}
+
+/** Pairs quota bars two-per-row when wide enough, keeping unpaired bars half-width. */
+export function QuotaBarGrid({
+  items,
+  twoColumns,
+  rowGap = 6,
+}: {
+  items: readonly ReactNode[];
+  twoColumns: boolean;
+  rowGap?: number;
+}) {
+  if (!twoColumns) {
+    return <View style={{ gap: rowGap }}>{items}</View>;
+  }
+  const rows: Array<readonly [ReactNode, ReactNode | null]> = [];
+  for (let i = 0; i < items.length; i += 2) {
+    rows.push([items[i]!, items[i + 1] ?? null]);
+  }
+  return (
+    <View style={{ gap: rowGap }}>
+      {rows.map(([left, right], index) => (
+        <View key={index} style={{ flexDirection: "row", gap: 10 }}>
+          <View style={{ flex: 1, minWidth: 0 }}>{left}</View>
+          <View style={{ flex: 1, minWidth: 0 }}>{right}</View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 export function QuotaBar({
   theme,
   label,
   remainingPercent,
   resetsAt,
+  compact,
 }: {
   theme: Theme;
   label: string;
   remainingPercent: number | null;
   resetsAt: string | null | undefined;
+  compact?: boolean;
 }) {
   const colors = theme.colors;
   const remaining =
@@ -329,21 +366,34 @@ export function QuotaBar({
   const parsedReset = resetStr ? parseResetText(resetStr) : null;
 
   return (
-    <View style={{ gap: 4 }}>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", columnGap: 8 }}>
+    <View style={{ gap: compact ? 3 : 4 }}>
+      <View
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          justifyContent: "space-between",
+          columnGap: compact ? 4 : 8,
+        }}
+      >
         <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{label}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
           <Text style={{ color: colors.foreground, fontWeight: "600" }}>
             {remaining !== null ? formatPercent(remaining) : "unknown"}
           </Text>
           {parsedReset ? (
-            <>
-              {"    "}
-              <Text style={{ color: colors.foreground }}>{parsedReset.dateTime}</Text>
-              {parsedReset.countdown ? (
-                <Text style={{ color: colors.foregroundMuted, opacity: 0.6 }}>{"    "}{parsedReset.countdown}</Text>
-              ) : null}
-            </>
+            compact ? (
+              <Text style={{ color: colors.foregroundMuted, opacity: 0.8 }}>
+                {"  "}{parsedReset.countdown ?? parsedReset.dateTime}
+              </Text>
+            ) : (
+              <>
+                {"    "}
+                <Text style={{ color: colors.foreground }}>{parsedReset.dateTime}</Text>
+                {parsedReset.countdown ? (
+                  <Text style={{ color: colors.foregroundMuted, opacity: 0.6 }}>{"    "}{parsedReset.countdown}</Text>
+                ) : null}
+              </>
+            )
           ) : null}
         </Text>
       </View>
@@ -361,7 +411,7 @@ export function QuotaBar({
   );
 }
 
-export function UsageBar({ theme, limit }: { theme: Theme; limit: UsageWindow }) {
+export function UsageBar({ theme, limit, compact }: { theme: Theme; limit: UsageWindow; compact?: boolean }) {
   const remaining = quotaRemainingPercent(limit.usedPercent, true);
   return (
     <QuotaBar
@@ -369,6 +419,7 @@ export function UsageBar({ theme, limit }: { theme: Theme; limit: UsageWindow })
       label={limit.label}
       remainingPercent={remaining}
       resetsAt={limit.resetsAt}
+      compact={compact}
     />
   );
 }
@@ -376,9 +427,11 @@ export function UsageBar({ theme, limit }: { theme: Theme; limit: UsageWindow })
 export function RemainingBar({
   theme,
   bucket,
+  compact,
 }: {
   theme: Theme;
   bucket: AntigravityView["groups"][number]["buckets"][number];
+  compact?: boolean;
 }) {
   const remaining = quotaRemainingPercent(bucket.remainingPercent, false);
   return (
@@ -387,6 +440,7 @@ export function RemainingBar({
       label={bucket.label}
       remainingPercent={remaining}
       resetsAt={bucket.resetsAt}
+      compact={compact}
     />
   );
 }
