@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { StateStore, salvageState, snapshotsToKeep } from "./state";
+import { NotebookLMRegistryAccountSchema, StateStore, salvageState, snapshotsToKeep } from "./state";
 
 let dir: string;
 
@@ -58,6 +58,32 @@ describe("salvageState", () => {
 });
 
 describe("StateStore", () => {
+  it("preserves NotebookLM accounts registered by another store before a session update", async () => {
+    const path = join(dir, "state.json");
+    const plugin = new StateStore(path);
+    await plugin.read();
+
+    const registered = NotebookLMRegistryAccountSchema.parse({
+      ...account,
+      id: "notebooklm:study",
+      family: "notebooklm",
+      kind: "managed",
+      home: join(dir, "study"),
+    });
+    await new StateStore(path).update((draft) => {
+      draft.notebooklmAccounts = [registered];
+    });
+
+    const session = { accountId: account.id, family: "claude" as const, openedAt: account.createdAt };
+    await plugin.update((draft) => {
+      draft.sessions.agent = session;
+    });
+
+    const saved = JSON.parse(await readFile(path, "utf8"));
+    expect(saved.accounts).toEqual([registered]);
+    expect(saved.sessions.agent).toEqual(session);
+  });
+
   it("backs up a file it can't parse instead of silently discarding it", async () => {
     const path = join(dir, "state.json");
     await writeFile(path, "{ not json");

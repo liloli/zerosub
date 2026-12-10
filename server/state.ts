@@ -400,7 +400,8 @@ export class StateStore {
   /** Applies `change` to a copy and persists it. Returns the new state. */
   update(change: (draft: StoredState) => void): Promise<StoredState> {
     return this.mutex.run(async () => {
-      const current = this.cached ?? (await this.load());
+      // Another process can register accounts after this store has cached the registry.
+      const current = await this.load();
       const draft = structuredClone(current);
       change(draft);
       const next = StoredStateSchema.parse(draft);
