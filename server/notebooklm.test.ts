@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,7 +25,7 @@ const okRun = (stdout = JSON.stringify(okPayload())): RunResult => ({
 });
 
 const failedRun = (stdout: string): RunResult => ({ code: 3, stdout, stderr: "", timedOut: false });
-const profileOf = (args: readonly string[]) => args[args.indexOf("--profile") + 1];
+const profileOf = (options: Parameters<typeof run>[2]) => options?.env?.NOTEBOOKLM_PROFILE;
 
 let directory: string;
 let cachePath: string;
@@ -43,13 +43,11 @@ afterEach(async () => {
 });
 
 function createMonitor(runner: typeof run = async () => okRun()) {
-  return new NotebookLMMonitor(runner, () => now, cachePath, "/tmp/notebooklm_cli.py", undefined, join(directory, "profiles"));
-}
-
-async function writeProfileEmail(profile: string, email: string) {
-  const root = join(directory, "profiles", profile);
-  await mkdir(root, { recursive: true });
-  await writeFile(join(root, "storage_state.json"), JSON.stringify({ notebooklm: { account: { email } } }));
+  return new NotebookLMMonitor(runner, () => now, cachePath, "/tmp/notebooklm_cli.py", async () => [
+    { home: "/profiles/default", label: "alice" },
+    { home: "/profiles/study-a", label: "bob" },
+    { home: "/profiles/study-b", label: "carol" },
+  ]);
 }
 
 describe("NotebookLM usage", () => {
@@ -95,14 +93,9 @@ describe("NotebookLM usage", () => {
   });
 
   it("reads all three configured profiles and keeps their account names and windows separate", async () => {
-    await Promise.all([
-      writeProfileEmail("default", "alice@example.com"),
-      writeProfileEmail("free1", "bob@example.com"),
-      writeProfileEmail("free2", "carol@example.com"),
-    ]);
-    const fiveHourRemaining: Record<string, number> = { default: 70.5, free1: 80, free2: 90 };
-    const runner = vi.fn(async (_command: string, args: readonly string[]) => {
-      const profile = profileOf(args)!;
+    const fiveHourRemaining: Record<string, number> = { default: 70.5, "study-a": 80, "study-b": 90 };
+    const runner = vi.fn(async (_command: string, _args: readonly string[], options: Parameters<typeof run>[2]) => {
+      const profile = profileOf(options)!;
       const payload = okPayload();
       payload.windows.five_hour.remaining_percent = fiveHourRemaining[profile]!;
       payload.windows.weekly.remaining_percent = fiveHourRemaining[profile]! - 10;
@@ -120,23 +113,23 @@ describe("NotebookLM usage", () => {
       weeklyUsed: account.windows[1]?.usedPercent,
     }))).toEqual([
       { profile: "default", label: "alice", status: "ok", fiveHourUsed: 29.5, weeklyUsed: 39.5 },
-      { profile: "free1", label: "bob", status: "ok", fiveHourUsed: 20, weeklyUsed: 30 },
-      { profile: "free2", label: "carol", status: "ok", fiveHourUsed: 10, weeklyUsed: 20 },
+      { profile: "study-a", label: "bob", status: "ok", fiveHourUsed: 20, weeklyUsed: 30 },
+      { profile: "study-b", label: "carol", status: "ok", fiveHourUsed: 10, weeklyUsed: 20 },
     ]);
-    for (const profile of ["default", "free1", "free2"]) {
+    for (const profile of ["default", "study-a", "study-b"]) {
       expect(runner).toHaveBeenCalledWith(
         "python3",
-        ["/tmp/notebooklm_cli.py", "--profile", profile, "auth", "usage"],
-        { timeoutMs: 30_000 },
+        ["/tmp/notebooklm_cli.py", "auth", "usage"],
+        { timeoutMs: 30_000, env: expect.objectContaining({ NOTEBOOKLM_PROFILE: profile }) },
       );
     }
     const cached = JSON.parse(await readFile(cachePath, "utf8"));
-    expect(cached.accounts.map((account: { profile: string }) => account.profile)).toEqual(["default", "free1", "free2"]);
+    expect(cached.accounts.map((account: { profile: string }) => account.profile)).toEqual(["default", "study-a", "study-b"]);
   });
 
   it("marks only the failing profile as logged out and keeps the other two fresh", async () => {
-    const runner = vi.fn(async (_command: string, args: readonly string[]) => {
-      if (profileOf(args) === "free1") {
+    const runner = vi.fn(async (_command: string, _args: readonly string[], options: Parameters<typeof run>[2]) => {
+      if (profileOf(options) === "study-a") {
         return failedRun(JSON.stringify({ ok: false, code: "auth_expired", reason: "secret-auth-detail" }));
       }
       return okRun();
@@ -152,8 +145,8 @@ describe("NotebookLM usage", () => {
       error: account.error,
     }))).toEqual([
       { profile: "default", status: "ok", windows: 2, error: null },
-      { profile: "free1", status: "error", windows: 0, error: "Unknown / login required" },
-      { profile: "free2", status: "ok", windows: 2, error: null },
+      { profile: "study-a", status: "error", windows: 0, error: "Unknown / login required" },
+      { profile: "study-b", status: "ok", windows: 2, error: null },
     ]);
     expect(JSON.stringify(subject.view())).not.toContain("secret");
   });
@@ -174,9 +167,9 @@ describe("NotebookLM usage", () => {
       status: account.status,
       windows: account.windows,
       error: account.error,
-    }))).toEqual(["default", "free1", "free2"].map((profile) => ({
+    }))).toEqual([["default", "alice"], ["study-a", "bob"], ["study-b", "carol"]].map(([profile, label]) => ({
       profile,
-      label: profile,
+      label,
       status: "error",
       windows: [],
       error: "Unknown / login required",
@@ -187,10 +180,10 @@ describe("NotebookLM usage", () => {
 
   it("restores cached windows per profile and clears only an expired login", async () => {
     await createMonitor().refresh();
-    const runner = vi.fn(async (_command: string, args: readonly string[]) => {
-      const profile = profileOf(args);
+    const runner = vi.fn(async (_command: string, _args: readonly string[], options: Parameters<typeof run>[2]) => {
+      const profile = profileOf(options);
       if (profile === "default") return failedRun(JSON.stringify({ ok: false, code: "rate_limited" }));
-      if (profile === "free1") return failedRun(JSON.stringify({ ok: false, code: "auth_required" }));
+      if (profile === "study-a") return failedRun(JSON.stringify({ ok: false, code: "auth_required" }));
       return okRun();
     });
     const subject = createMonitor(runner);
@@ -203,11 +196,11 @@ describe("NotebookLM usage", () => {
       error: account.error,
     }))).toEqual([
       { profile: "default", status: "stale", windows: 2, error: "Stale / unknown (rate limited)" },
-      { profile: "free1", status: "error", windows: 0, error: "Unknown / login required" },
-      { profile: "free2", status: "ok", windows: 2, error: null },
+      { profile: "study-a", status: "error", windows: 0, error: "Unknown / login required" },
+      { profile: "study-b", status: "ok", windows: 2, error: null },
     ]);
     const cached = JSON.parse(await readFile(cachePath, "utf8"));
-    expect(cached.accounts.map((account: { profile: string }) => account.profile)).toEqual(["default", "free2"]);
+    expect(cached.accounts.map((account: { profile: string }) => account.profile)).toEqual(["default", "study-b"]);
   });
 
   it("shares in-flight refreshes, throttles them, and integrates with Service.view", async () => {
@@ -256,7 +249,7 @@ describe("NotebookLM usage", () => {
     );
     const paseo = { agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false, nextCursor: null } }) } } as never;
     const state = await service.view(paseo, false);
-    expect(StateViewSchema.parse(state).notebooklm?.accounts.map((account) => account.profile)).toEqual(["default", "free1", "free2"]);
+    expect(StateViewSchema.parse(state).notebooklm?.accounts.map((account) => account.profile)).toEqual(["default", "study-a", "study-b"]);
     await service.stop();
   });
 });

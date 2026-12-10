@@ -8,6 +8,9 @@ import {
   mainAccount,
   type Binding,
   type NextAgentPick,
+  type AccountFamily,
+  type RoutingAccount,
+  type RoutingState,
   type StoredAccount,
   type StoredState,
 } from "./state";
@@ -41,7 +44,7 @@ export const PENDING_WEEKLY_PERCENT = 2;
 /** How long a placement counts as pending, until a usage reading can show it. */
 export const PENDING_MS = 600_000;
 
-export function isLimited(account: StoredAccount, now: number): boolean {
+export function isLimited(account: RoutingAccount, now: number): boolean {
   if (!account.limitedUntil) return false;
   const until = Date.parse(account.limitedUntil);
   return Number.isFinite(until) && until > now;
@@ -65,7 +68,7 @@ export function scopeCoversModel(scope: string, model: string | null | undefined
 }
 
 /** Omit model to check all windows, or pass null to check account-wide windows only. */
-export function quotaCeilingHit(account: StoredAccount, usage: Usage | null | undefined, now: number, model?: string | null): UsageWindow | undefined {
+export function quotaCeilingHit(account: RoutingAccount, usage: Usage | null | undefined, now: number, model?: string | null): UsageWindow | undefined {
   if (!account.quotaCeilings) return undefined;
   return usage?.windows.find((window) => {
     const ceiling = account.quotaCeilings?.[window.id];
@@ -76,7 +79,7 @@ export function quotaCeilingHit(account: StoredAccount, usage: Usage | null | un
 }
 
 /** The account is at a limit of its own, or at the limit of a model window that covers `model`. */
-export function isLimitedFor(account: StoredAccount, now: number, model?: string | null, usage?: Usage | null): boolean {
+export function isLimitedFor(account: RoutingAccount, now: number, model?: string | null, usage?: Usage | null): boolean {
   if (isLimited(account, now) || quotaCeilingHit(account, usage, now, model ?? null)) return true;
   return Object.entries(account.modelLimits ?? {}).some(
     ([scope, limit]) => Date.parse(limit.until) > now && scopeCoversModel(scope, model),
@@ -88,12 +91,12 @@ export function isLimitedFor(account: StoredAccount, now: number, model?: string
  * past a provider limit: it's signed in, enabled and under every quota maximum set for it. A quota
  * maximum is the user's own ceiling, so `allowLimited` never lifts it.
  */
-export function keepsPastLimit(account: StoredAccount, binding: Binding | undefined, now: number, model?: string | null, usage?: Usage | null): boolean {
+export function keepsPastLimit(account: RoutingAccount, binding: Binding | undefined, now: number, model?: string | null, usage?: Usage | null): boolean {
   return binding?.allowLimited === true && binding.accountId === account.id && account.signedIn && !account.disabled &&
     !quotaCeilingHit(account, usage, now, model ?? null);
 }
 
-export function isUsable(account: StoredAccount, now: number, model?: string | null, usage?: Usage | null): boolean {
+export function isUsable(account: RoutingAccount, now: number, model?: string | null, usage?: Usage | null): boolean {
   return account.signedIn && !account.disabled && !isLimitedFor(account, now, model, usage);
 }
 
@@ -102,7 +105,7 @@ export function isUsable(account: StoredAccount, now: number, model?: string | n
  * account is ever picked that way: an added one is an API key, and Pi's own login may be one too,
  * so moving work onto either would move it onto a bill nobody chose.
  */
-export function canStandIn(account: StoredAccount, now: number, model?: string | null, usage?: Usage | null): boolean {
+export function canStandIn(account: RoutingAccount, now: number, model?: string | null, usage?: Usage | null): boolean {
   return account.family !== "pi" && account.auth !== "api" && isUsable(account, now, model, usage);
 }
 
@@ -112,8 +115,8 @@ export function canStandIn(account: StoredAccount, now: number, model?: string |
  * unless `paidApiFallback` is on, and then only as a last resort: once no subscription account of the
  * family can stand in (see `mostAvailable`). It can always be picked by hand, or made the default.
  */
-export function isLastResort(account: StoredAccount): boolean {
-  return isAzureAccount(account) || isBedrockAccount(account);
+export function isLastResort(account: RoutingAccount): boolean {
+  return account.family !== "notebooklm" && (isAzureAccount(account) || isBedrockAccount(account));
 }
 
 /**
@@ -127,7 +130,7 @@ export function isLastResort(account: StoredAccount): boolean {
  * go there unasked. A Pi account never stands in (see `canStandIn`). Only the marked ones have their
  * own settings form, error and token counts (see `isLastResort`).
  */
-export function isPaidStandIn(account: StoredAccount, paidApi: boolean): boolean {
+export function isPaidStandIn(account: RoutingAccount, paidApi: boolean): boolean {
   return isLastResort(account) || (paidApi && account.family === "claude" && account.auth === "api" && keyOnAnthropicApi(account));
 }
 
@@ -137,7 +140,7 @@ export function isPaidStandIn(account: StoredAccount, paidApi: boolean): boolean
  * the base URL. A kept key can't move to another base URL without being typed again, which saves a
  * new identity, so this holds. An account without an identity counts as elsewhere.
  */
-export function keyOnAnthropicApi(account: StoredAccount): boolean {
+export function keyOnAnthropicApi(account: RoutingAccount): boolean {
   const [kind, where] = account.identity?.split("|") ?? [];
   return kind === "api" && where !== undefined && (where === "anthropic" || onAnthropicApi(where));
 }
@@ -273,22 +276,22 @@ export function paceView(usage: Usage | null | undefined, pending: number, now: 
  * With `paidFallback` (the `paidApiFallback` preference), a usable paid API account (`isPaidStandIn`)
  * is chosen once no subscription account can stand in; without it, never.
  */
-export function mostAvailable(
-  state: StoredState,
-  family: Family,
+export function mostAvailable<A extends RoutingAccount>(
+  state: RoutingState<A>,
+  family: AccountFamily,
   usageOf: (accountId: string) => Usage | null | undefined,
   now: number,
   exclude: ReadonlySet<string> = new Set(),
   paidFallback = false,
   pacing?: Pacing,
   model?: string | null,
-): StoredAccount | undefined {
+): A | undefined {
   const preferred = defaultAccount(state, family)?.id;
   const open = accountsOf(state, family).filter((account) => !exclude.has(account.id));
   const subscriptions = open.filter((account) => canStandIn(account, now, model, usageOf(account.id)));
   const candidates =
     subscriptions.length > 0 || !paidFallback ? subscriptions : open.filter((account) => isPaidStandIn(account, paidFallback) && isUsable(account, now, model, usageOf(account.id)));
-  const rank = (account: StoredAccount) => {
+  const rank = (account: RoutingAccount) => {
     const usage = usageOf(account.id);
     const score = headroomScore(usage, now);
     const pace = pacing ? paceScore(usage, pacing.pendingOf(account.id), now) : undefined;
@@ -319,14 +322,14 @@ export function mostAvailable(
  * off. Signed-out, disabled and budget-limited accounts never count, nor does any API account.
  * Preferred: the default, then the CLI login, then the most resets left.
  */
-export function withBankedReset(
-  state: StoredState,
-  family: Family,
+export function withBankedReset<A extends RoutingAccount>(
+  state: RoutingState<A>,
+  family: AccountFamily,
   usageOf: (accountId: string) => Usage | null | undefined,
   now: number,
-): StoredAccount | undefined {
+): A | undefined {
   const preferred = defaultAccount(state, family)?.id;
-  const left = (account: StoredAccount) => usageOf(account.id)?.resets?.available ?? 0;
+  const left = (account: RoutingAccount) => usageOf(account.id)?.resets?.available ?? 0;
   return accountsOf(state, family)
     .filter((account) => account.family !== "pi" && account.auth !== "api" && !isLastResort(account) &&
       account.signedIn && !account.disabled && account.limitKind === "window" && isLimited(account, now))
@@ -342,7 +345,7 @@ export function withBankedReset(
 }
 
 /** Prefer a weekly reset within a day only when every usable account has fresh, complete usage. */
-function soonestWeeklyReset(state: StoredState, family: Family, usageOf: RouteInput["usageOf"], now: number): StoredAccount | undefined {
+function soonestWeeklyReset<A extends RoutingAccount>(state: RoutingState<A>, family: AccountFamily, usageOf: RouteInput["usageOf"], now: number): A | undefined {
   // An API account has no plan windows, and is never preferred for a reset coming up.
   const candidates = accountsOf(state, family).filter((account) => isUsable(account, now, null, usageOf(account.id)) && account.auth !== "api");
   const readings = candidates.map((account) => ({ account, usage: usageOf(account.id) }));
@@ -366,7 +369,7 @@ function soonestWeeklyReset(state: StoredState, family: Family, usageOf: RouteIn
 
 export interface RouteInput {
   agentId: string;
-  family: Family;
+  family: AccountFamily;
   reason: "create" | "resume" | "refresh" | "import";
   now: number;
   autoSwitch: boolean;
@@ -415,12 +418,12 @@ export interface RouteInput {
   model?: string | null;
 }
 
-export interface RouteDecision {
-  account: StoredAccount;
+export interface RouteDecision<A extends RoutingAccount = StoredAccount> {
+  account: A;
   /** A binding to persist so the agent stays where it was routed. */
   bind: Binding | null;
   /** Why the preferred account was skipped, if it was. */
-  skipped: { account: StoredAccount; why: "limited" | "signed_out" | "disabled" } | null;
+  skipped: { account: A; why: "limited" | "signed_out" | "disabled" } | null;
   /**
    * The "next new agent" pick routing looked at, to be cleared: it's spent whether the agent starts
    * on its account or that account couldn't take it.
@@ -438,7 +441,7 @@ export interface RouteDecision {
  * and the agent keeps its own binding so it returns once the account is enabled again. An agent
  * already running on a usable stand-in keeps it (see `RouteInput.current`).
  */
-export function chooseAccount(state: StoredState, input: RouteInput): RouteDecision | null {
+export function chooseAccount<A extends RoutingAccount>(state: RoutingState<A>, input: RouteInput): RouteDecision<A> | null {
   const accounts = accountsOf(state, input.family);
   if (accounts.length === 0) return null;
   const at = new Date(input.now).toISOString();
@@ -449,7 +452,7 @@ export function chooseAccount(state: StoredState, input: RouteInput): RouteDecis
 
   // Whether an account is a paid stand-in, by the preference rather than this one choice's `paidFallback`.
   const paidApi = input.paidApi ?? input.paidFallback ?? false;
-  const standIn = (candidate: StoredAccount) => isPaidStandIn(candidate, paidApi);
+  const standIn = (candidate: A) => isPaidStandIn(candidate, paidApi);
 
   const binding = state.bindings[input.agentId];
   const bound = findAccount(state, binding?.accountId);
@@ -469,7 +472,7 @@ export function chooseAccount(state: StoredState, input: RouteInput): RouteDecis
 
   // The account named for this very agent outranks the pick, which waits for an agent that names
   // none. One that can't take the agent is passed over, and the agent routes as usual.
-  const takes = (candidate: StoredAccount | undefined): candidate is StoredAccount =>
+  const takes = (candidate: A | undefined): candidate is A =>
     candidate?.family === input.family && candidate.signedIn && !candidate.disabled && !(input.autoSwitch && isLimitedFor(candidate, input.now, input.model, input.usageOf(candidate.id)));
   const requested = !account && fresh ? findAccount(state, input.requested) : undefined;
   if (takes(requested)) {
@@ -480,7 +483,7 @@ export function chooseAccount(state: StoredState, input: RouteInput): RouteDecis
   // A pick whose account can't take the agent (at its limit, signed out, disabled, removed) is spent
   // all the same, and the agent routes as usual: kept, it would send every new agent to whichever
   // account stands in for its own until it expires.
-  const nextPick = !account && fresh && input.allowNextPick ? (state.nextAgent?.[input.family] ?? undefined) : undefined;
+  const nextPick = !account && fresh && input.allowNextPick && input.family !== "notebooklm" ? (state.nextAgent?.[input.family] ?? undefined) : undefined;
   if (nextPick && Date.parse(nextPick.until) > input.now) {
     const picked = findAccount(state, nextPick.accountId);
     if (takes(picked)) {
@@ -512,7 +515,7 @@ export function chooseAccount(state: StoredState, input: RouteInput): RouteDecis
   }
   if (!account) return null;
 
-  let skipped: RouteDecision["skipped"] = null;
+  let skipped: RouteDecision<A>["skipped"] = null;
   const why = !account.signedIn ? "signed_out" : account.disabled ? "disabled" : isLimitedFor(account, input.now, input.model, input.usageOf(account.id)) ? "limited" : null;
   const mayMove = fresh || input.portable;
   // Pinned with `allowLimited`: the agent runs on this account past its limit on purpose.
@@ -520,9 +523,9 @@ export function chooseAccount(state: StoredState, input: RouteInput): RouteDecis
   if (why && mayMove && !keepLimited && (input.autoSwitch || why !== "limited")) {
     const staying = findAccount(state, input.current);
     // A paid stand-in is only kept while no subscription account could take over from it.
-    const keeps = (stand: StoredAccount) =>
+    const keeps = (stand: A) =>
       !standIn(stand) || !accountsOf(state, input.family).some((other) => other.id !== account!.id && canStandIn(other, input.now, input.model, input.usageOf(other.id)));
-    const stays = (stand: StoredAccount) => {
+    const stays = (stand: A) => {
       const usage = input.usageOf(stand.id);
       return canStandIn(stand, input.now, input.model, usage) ||
         (standIn(stand) && isUsable(stand, input.now, input.model, usage));

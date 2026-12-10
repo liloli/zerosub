@@ -55,6 +55,14 @@ export const StoredAccountSchema = z.object({
   createdAt: z.string(),
 });
 export type StoredAccount = z.infer<typeof StoredAccountSchema>;
+export const NotebookLMRegistryAccountSchema = StoredAccountSchema.extend({
+  family: z.literal("notebooklm"),
+  home: z.string(),
+});
+export type NotebookLMRegistryAccount = z.infer<typeof NotebookLMRegistryAccountSchema>;
+export type RoutingAccount = StoredAccount | NotebookLMRegistryAccount;
+export type AccountFamily = RoutingAccount["family"];
+const RegistryAccountSchema = z.union([StoredAccountSchema, NotebookLMRegistryAccountSchema]);
 
 export const BindingSchema = z.object({
   accountId: z.string(),
@@ -226,9 +234,10 @@ export type Homes = z.infer<typeof HomesSchema>;
 export const MoveSchema = z.object({ from: z.string(), to: z.string(), at: z.string(), family: FamilySchema.optional() });
 export type Move = z.infer<typeof MoveSchema>;
 
-export const StoredStateSchema = z.object({
+const RegistryStateSchema = z.object({
   version: z.literal(1).default(1),
-  accounts: z.array(StoredAccountSchema).default([]),
+  accounts: z.array(RegistryAccountSchema).default([]),
+  notebooklmAccounts: z.array(NotebookLMRegistryAccountSchema).optional(),
   defaults: z
     .object({
       claude: z.string().nullable().default(null),
@@ -270,7 +279,15 @@ export const StoredStateSchema = z.object({
   /** Homes being moved, by account (see `Service.placeHomes`). */
   moves: z.record(z.string(), MoveSchema).default({}),
 });
-export type StoredState = z.infer<typeof StoredStateSchema>;
+
+export const StoredStateSchema = RegistryStateSchema.transform(({ accounts, notebooklmAccounts, ...state }) => ({
+  ...state,
+  accounts: accounts.filter((account): account is StoredAccount => account.family !== "notebooklm"),
+  notebooklmAccounts: notebooklmAccounts ?? accounts.filter((account) => account.family === "notebooklm"),
+}));
+export type StoredState = Omit<z.infer<typeof StoredStateSchema>, "notebooklmAccounts"> & { notebooklmAccounts?: NotebookLMRegistryAccount[] };
+
+export type RoutingState<A extends RoutingAccount> = Pick<StoredState, "bindings" | "sessions" | "defaults" | "nextAgent"> & { accounts: readonly A[] };
 
 export const MAIN_ACCOUNT_ID: Record<Family, string> = { claude: "claude-main", codex: "codex-main", pi: "pi-main", grok: "grok-main", cursor: "cursor-main", antigravity: "antigravity-main" };
 
@@ -293,8 +310,8 @@ export function salvageState(raw: unknown): { state: StoredState; dropped: boole
     return parsed.success ? parsed.data : undefined;
   };
   const accounts = (Array.isArray(source.accounts) ? source.accounts : [])
-    .map((entry) => keep(StoredAccountSchema, entry))
-    .filter((entry): entry is StoredAccount => entry !== undefined);
+    .map((entry) => keep(RegistryAccountSchema, entry))
+    .filter((entry): entry is RoutingAccount => entry !== undefined);
   const records = <T>(schema: z.ZodType<T>, value: unknown): Record<string, T> => {
     const result: Record<string, T> = {};
     if (!value || typeof value !== "object") return result;
@@ -304,11 +321,12 @@ export function salvageState(raw: unknown): { state: StoredState; dropped: boole
     }
     return result;
   };
-  const defaults = keep(StoredStateSchema.shape.defaults, source.defaults) ?? { claude: null, codex: null, pi: null };
+  const defaults = keep(RegistryStateSchema.shape.defaults, source.defaults) ?? { claude: null, codex: null, pi: null };
   return {
     state: {
       version: 1,
-      accounts,
+      accounts: accounts.filter((account): account is StoredAccount => account.family !== "notebooklm"),
+      notebooklmAccounts: accounts.filter((account) => account.family === "notebooklm"),
       defaults,
       bindings: records(BindingSchema, source.bindings),
       sessions: records(LiveSessionSchema, source.sessions),
@@ -393,12 +411,14 @@ export class StateStore {
   }
 
   private async write(state: StoredState): Promise<void> {
-    await writeJsonAtomic(this.path, state);
+    const { accounts, notebooklmAccounts, ...rest } = state;
+    const registry = { ...rest, accounts: [...accounts, ...(notebooklmAccounts ?? [])] };
+    await writeJsonAtomic(this.path, registry);
     // The registry itself is saved; a snapshot that can't be written only costs a backup.
-    await this.snapshot(state).catch((error: unknown) => console.error("[ZeroSub] could not back up the state file", message(error)));
+    await this.snapshot(registry).catch((error: unknown) => console.error("[ZeroSub] could not back up the state file", message(error)));
   }
 
-  private async snapshot(state: StoredState): Promise<void> {
+  private async snapshot(state: z.input<typeof StoredStateSchema>): Promise<void> {
     // Not synced: one lost to a crash doesn't parse and is skipped, and the registry itself is.
     await writeJsonAtomic(join(this.backups, snapshotName(new Date())), state, { durable: false });
     const names = await this.snapshotNames();
@@ -507,23 +527,23 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function findAccount(state: StoredState, accountId: string | null | undefined): StoredAccount | undefined {
+export function findAccount<A extends RoutingAccount>(state: Pick<RoutingState<A>, "accounts">, accountId: string | null | undefined): A | undefined {
   return accountId ? state.accounts.find((account) => account.id === accountId) : undefined;
 }
 
-export function accountsOf(state: StoredState, family: Family): StoredAccount[] {
+export function accountsOf<A extends RoutingAccount>(state: Pick<RoutingState<A>, "accounts">, family: AccountFamily): A[] {
   return state.accounts.filter((account) => account.family === family);
 }
 
 /** The explicit default, else the CLI's own login, else the first account. */
-export function defaultAccount(state: StoredState, family: Family): StoredAccount | undefined {
-  const chosen = findAccount(state, state.defaults[family]);
+export function defaultAccount<A extends RoutingAccount>(state: RoutingState<A>, family: AccountFamily): A | undefined {
+  const chosen = family === "notebooklm" ? undefined : findAccount(state, state.defaults[family]);
   if (chosen && chosen.family === family) return chosen;
   const accounts = accountsOf(state, family);
   return accounts.find((account) => account.kind === "main") ?? accounts[0];
 }
 
 /** The CLI's own login for a family, if registered. */
-export function mainAccount(state: StoredState, family: Family): StoredAccount | undefined {
-  return findAccount(state, MAIN_ACCOUNT_ID[family]);
+export function mainAccount<A extends RoutingAccount>(state: RoutingState<A>, family: AccountFamily): A | undefined {
+  return family === "notebooklm" ? undefined : findAccount(state, MAIN_ACCOUNT_ID[family]);
 }

@@ -1,22 +1,23 @@
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { z } from "zod";
-import { NotebookLMAccountSchema, NotebookLMViewSchema, type NotebookLMAccount, type NotebookLMView } from "../shared/model";
+import { NotebookLMAccountSchema, type NotebookLMAccount, type NotebookLMView } from "../shared/model";
 import { readJson, writeJsonAtomic } from "./json-file";
-import { dataDir } from "./paths";
+import { dataDir, statePath } from "./paths";
 import { run } from "./process";
+import { StoredStateSchema, type NotebookLMRegistryAccount } from "./state";
 
 const REFRESH_MS = 10 * 60_000;
 const MANUAL_THROTTLE_MS = 15_000;
-const DEFAULT_SCRIPT = join(homedir(), ".agents", "skills", "notebooklm", "scripts", "notebooklm_cli.py");
-const DEFAULT_PROFILES_ROOT = join(homedir(), ".local", "share", "notebooklm", "profiles");
-const DEFAULT_PROFILES = ["default", "free1", "free2"] as const;
+export const NOTEBOOKLM_SCRIPT = join(homedir(), ".agents", "skills", "notebooklm", "scripts", "notebooklm_cli.py");
 
-const StorageSchema = z.object({
-  notebooklm: z.object({
-    account: z.object({ email: z.string().optional() }).optional(),
-  }).optional(),
-});
+export async function notebookLMRegistry() {
+  return StoredStateSchema.parse(await readJson(statePath()) ?? {});
+}
+
+export function notebookLMProfile(account: Pick<NotebookLMRegistryAccount, "home">): string {
+  return basename(account.home);
+}
 
 const WindowSchema = z.object({
   remaining_percent: z.number().finite().min(0).max(100),
@@ -101,7 +102,7 @@ function latestSuccess(accounts: readonly NotebookLMAccount[]): string | null {
   }, null);
 }
 
-/** Read-only NotebookLM quota monitor; never participates in account routing. */
+/** Read-only NotebookLM quota monitor; shows the registered accounts. */
 export class NotebookLMMonitor {
   private state: NotebookLMView;
   private inFlight: Promise<void> | null = null;
@@ -110,14 +111,14 @@ export class NotebookLMMonitor {
     private readonly runner: typeof run = run,
     private readonly now = Date.now,
     private readonly path = join(dataDir(), "notebooklm-usage.json"),
-    private readonly scriptPath = DEFAULT_SCRIPT,
-    profiles: readonly string[] = DEFAULT_PROFILES,
-    private readonly profilesRoot = DEFAULT_PROFILES_ROOT,
+    private readonly scriptPath = NOTEBOOKLM_SCRIPT,
+    private readonly accounts = async (): Promise<readonly Pick<NotebookLMRegistryAccount, "home" | "label">[]> =>
+      (await notebookLMRegistry()).notebooklmAccounts,
   ) {
     this.state = {
       status: "loading",
       refreshing: false,
-      accounts: profiles.map((profile) => ({ profile, label: profile, status: "loading", windows: [], lastSuccessAt: null, error: null })),
+      accounts: [],
       lastSuccessAt: null,
       lastAttemptAt: null,
       error: null,
@@ -130,6 +131,7 @@ export class NotebookLMMonitor {
 
   async start(): Promise<void> {
     try {
+      await this.loadAccounts();
       const cached = CacheSchema.safeParse(await readJson(this.path));
       if (cached.success) {
         const accounts = this.state.accounts.map((account) => {
@@ -163,23 +165,23 @@ export class NotebookLMMonitor {
     return this.inFlight;
   }
 
-  private async accountLabel(account: NotebookLMAccount): Promise<NotebookLMAccount> {
-    try {
-      const storage = StorageSchema.parse(await readJson(join(this.profilesRoot, account.profile, "storage_state.json")));
-      const email = storage.notebooklm?.account?.email?.trim();
-      return { ...account, label: email ? email.split("@")[0] || email : account.profile };
-    } catch {
-      return { ...account, label: account.profile };
-    }
+  private async loadAccounts(): Promise<void> {
+    const accounts = (await this.accounts()).map(({ home, label }) => {
+      const profile = notebookLMProfile({ home });
+      const previous = this.state.accounts.find((account) => account.profile === profile);
+      return previous ? { ...previous, label } : {
+        profile, label, status: "loading" as const, windows: [], lastSuccessAt: null, error: null,
+      };
+    });
+    this.state = { ...this.state, accounts };
   }
 
   private async fetchAccount(account: NotebookLMAccount): Promise<NotebookLMAccount> {
-    account = await this.accountLabel(account);
     try {
       const result = await this.runner(
         "python3",
-        [this.scriptPath, "--profile", account.profile, "auth", "usage"],
-        { timeoutMs: 30_000 },
+        [this.scriptPath, "auth", "usage"],
+        { timeoutMs: 30_000, env: { ...process.env, NOTEBOOKLM_PROFILE: account.profile } },
       );
       if (result.timedOut || (result.code !== 0 && result.code !== 3)) {
         throw new Error("NotebookLM usage command failed.");
@@ -203,6 +205,7 @@ export class NotebookLMMonitor {
 
   private async fetch(): Promise<void> {
     try {
+      await this.loadAccounts();
       const accounts = await Promise.all(this.state.accounts.map((account) => this.fetchAccount(account)));
       const lastSuccessAt = latestSuccess(accounts);
       const status = accounts.every((account) => account.status === "ok")

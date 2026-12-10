@@ -60,8 +60,8 @@ import contribute from "../index.client";
 
 const NOTEBOOKLM_LABELS: Record<string, string> = {
   default: "alice",
-  free1: "bob",
-  free2: "carol",
+  "study-a": "bob",
+  "study-b": "carol",
 };
 
 const THEME: PluginWorkspacePanelProps["theme"] = {
@@ -182,7 +182,7 @@ describe("explorer quota panel", () => {
     state.notebooklm = {
       status: "ok", refreshing: false, error: null,
       lastSuccessAt: "2026-11-01T11:55:00Z", lastAttemptAt: "2026-11-01T11:55:00Z",
-      accounts: ["default", "free1", "free2"].map((profile) => ({
+      accounts: ["default", "study-a", "study-b"].map((profile) => ({
         profile, label: NOTEBOOKLM_LABELS[profile]!, status: "ok" as const, error: null, lastSuccessAt: "2026-11-01T11:55:00Z",
         windows: [
           { id: "five_hour", label: "5-hour", usedPercent: 29, resetsAt: "2026-11-01T14:00:00Z" },
@@ -278,8 +278,8 @@ describe("explorer quota panel", () => {
     expect(output).toContain("alice");
     expect(output).toContain("bob");
     expect(output).toContain("carol");
-    expect(output).not.toContain("free1");
-    expect(output).not.toContain("free2");
+    expect(output).not.toContain("study-a");
+    expect(output).not.toContain("study-b");
     expect(output.split("71%  2h")).toHaveLength(4);
     expect(output.split("98%  2d")).toHaveLength(4);
 
@@ -307,7 +307,7 @@ describe("explorer quota panel", () => {
     state.notebooklm = {
       status: "error", refreshing: false, error: "Unknown / login required",
       lastSuccessAt: null, lastAttemptAt: "2026-11-01T11:55:00Z",
-      accounts: ["default", "free1", "free2"].map((profile) => ({
+      accounts: ["default", "study-a", "study-b"].map((profile) => ({
         profile, label: profile, status: "error" as const, error: "Unknown / login required", lastSuccessAt: null, windows: [],
       })),
     };
@@ -315,8 +315,8 @@ describe("explorer quota panel", () => {
     const nlmErrorText = renderText(createElement(AccountsSurface, accountsProps));
     expect(nlmErrorText).toContain("NotebookLM");
     expect(nlmErrorText).toContain("default");
-    expect(nlmErrorText).toContain("free1");
-    expect(nlmErrorText).toContain("free2");
+    expect(nlmErrorText).toContain("study-a");
+    expect(nlmErrorText).toContain("study-b");
     expect(nlmErrorText).toContain("Unknown / login required");
 
     state.notebooklm = {
@@ -330,7 +330,7 @@ describe("explorer quota panel", () => {
             { id: "weekly", label: "Weekly", usedPercent: 2, resetsAt: null },
           ],
         },
-        ...["free1", "free2"].map((profile) => ({
+        ...["study-a", "study-b"].map((profile) => ({
           profile, label: NOTEBOOKLM_LABELS[profile]!, status: "ok" as const, error: null, lastSuccessAt: "2026-11-01T11:55:00Z",
           windows: [{ id: "five_hour", label: "5-hour", usedPercent: 29, resetsAt: "2026-11-01T14:00:00Z" }],
         })),
