@@ -65,6 +65,8 @@ export type AccountFamily = RoutingAccount["family"];
 const RegistryAccountSchema = z.union([StoredAccountSchema, NotebookLMRegistryAccountSchema]);
 
 export const BindingSchema = z.object({
+  /** The owner of a removed CLI login. Signing in to its slot with a different account can't take over this thread. */
+  removedCliIdentity: z.object({ identity: z.string().nullable(), email: z.string().nullable() }).optional(),
   accountId: z.string(),
   /**
    * `user`: chosen in the UI. `auto`: moved after a limit, or kept on its account when the default
@@ -237,6 +239,8 @@ export type Move = z.infer<typeof MoveSchema>;
 const RegistryStateSchema = z.object({
   version: z.literal(1).default(1),
   accounts: z.array(RegistryAccountSchema).default([]),
+  /** A removed CLI login stays absent until the CLI reports a new sign-in. */
+  removedCliLogins: z.partialRecord(FamilySchema, z.literal(true)).default({}),
   notebooklmAccounts: z.array(NotebookLMRegistryAccountSchema).optional(),
   defaults: z
     .object({
@@ -326,6 +330,7 @@ export function salvageState(raw: unknown): { state: StoredState; dropped: boole
     state: {
       version: 1,
       accounts: accounts.filter((account): account is StoredAccount => account.family !== "notebooklm"),
+      removedCliLogins: records(z.literal(true), source.removedCliLogins),
       notebooklmAccounts: accounts.filter((account) => account.family === "notebooklm"),
       defaults,
       bindings: records(BindingSchema, source.bindings),

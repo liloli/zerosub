@@ -238,13 +238,13 @@ export class CodexAdapter implements FamilyAdapter {
     return prepareCodexHome(home, false, wanted);
   }
 
-  async identity(home: string | null): Promise<Identity> {
+  async identity(home: string | null, options?: { fresh?: boolean }): Promise<Identity> {
     if (isAzureHome(home)) {
       // Nothing signs in: the key is checked when it's saved, and a refused one is learned from a turn.
       const { endpoint, key } = await readAzureAccount(home);
       return { signedIn: true, email: null, plan: "Azure OpenAI", organization: null, identity: azureIdentity(endpoint, key) };
     }
-    return (await this.snapshot(home)).identity;
+    return (await (options?.fresh ? this.readWithDeadline(home) : this.snapshot(home))).identity;
   }
 
   async usage(home: string | null): Promise<Usage> {

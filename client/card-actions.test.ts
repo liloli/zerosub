@@ -21,6 +21,12 @@ const claude: CardAccount = {
 const pi: CardAccount = { ...claude, family: "pi", auth: "api", apiEditable: true };
 
 describe("an account card's buttons", () => {
+  it("offers Remove on a Codex CLI login and describes keeping its archived conversations", () => {
+    const main = { ...claude, family: "codex", kind: "main", status: "signed_out" } as const;
+    expect(cardActions(main)).toContain("remove");
+    expect(cardActions({ ...main, family: "claude" })).not.toContain("remove");
+    expect(removeText({ ...main, home: null, launcher: null, externalHome: false }).body).toContain("archived conversations stay");
+  });
   it("only offers Mark as available when the quota ceiling allows it", () => {
     expect(cardActions({ ...claude, status: "limited" })).toContain("clear");
     expect(cardActions({ ...claude, status: "limited", ceilingHit: true })).not.toContain("clear");

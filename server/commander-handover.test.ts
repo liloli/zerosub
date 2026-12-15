@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Service } from "./service";
+import { emptyState } from "./state";
 
 let root: string;
 let previousHome: string | undefined;
@@ -81,7 +82,7 @@ describe("commander source account survives reopening", () => {
     const source = { id: "a", family: "claude", home: "/source", kind: "managed" };
     const env = vi.fn(async (home: string) => ({ CLAUDE_CONFIG_DIR: home }));
     const prepareHome = vi.fn(async () => {});
-    const state = { accounts: [source], sessions: { root: { accountId: "a" } }, bindings: {}, defaults: {}, moves: {} };
+    const state = { ...emptyState(), accounts: [source], sessions: { root: { accountId: "a" } } };
     const store = { read: async () => state, update: async (change: (draft: typeof state) => void) => change(state) };
     const subject = new Service(
       { claude: { portable: true, env, prepareHome } } as never,

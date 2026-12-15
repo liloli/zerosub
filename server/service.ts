@@ -102,7 +102,7 @@ import { Mutex } from "./json-file";
 import { detectAzureLimit, detectAzureSignOut, detectBedrockAutoModeRefusal, detectBedrockLimit, detectBedrockModelUnavailable, detectBedrockRefusal, turnRows } from "./limits";
 import { canSignInWithBrowser } from "./machine";
 import { equivalentMode, withinMode } from "./modes";
-import { dataDir, homesDir, inHomesDir, isOwnHome, reachesCliHome, shownPath } from "./paths";
+import { dataDir, homesDir, inHomesDir, isOwnHome, reachesCliHome, shownPath, statePath } from "./paths";
 import { chooseHomesDir, chooseImportedHome, chooseImportedPiHome, homesDirFor, PLACED, placeFor, type PlacedFamily } from "./placement";
 import { maskProxy, normalizeProxy } from "./proxy";
 import { Reopener, hostCanReload } from "./reopen";
@@ -822,16 +822,23 @@ export class Service {
   /** Checks the CLI is installed and registers its own login as an account. */
   private async ensureFamily(family: Family): Promise<void> {
     const adapter = this.adapters[family];
+    const removed = (await this.store.read()).removedCliLogins[family];
     const availability = await adapter.available().catch((error: unknown) => ({ ok: false, detail: describe(error) }));
     this.availability.set(family, { ...availability, at: Date.now() });
     if (!availability.ok) return;
-    const identity = await adapter.identity(null, { livePlan: family === "claude" }).catch(() => null);
+    const identity = await adapter.identity(null, { livePlan: family === "claude", fresh: removed }).catch(() => null);
     this.identityCheckedAt.set(MAIN_ACCOUNT_ID[family], Date.now());
+    if (removed && !identity?.signedIn) return;
     let handedOver = false;
     await this.store.update((draft) => {
       let main = findAccount(draft, MAIN_ACCOUNT_ID[family]);
+      const restoring = !main && draft.removedCliLogins[family];
       if (!main) {
         if (family === "pi") return;
+        if (restoring) {
+          if (!removed || !identity?.signedIn) return;
+          delete draft.removedCliLogins[family];
+        }
         main = newAccount({ id: MAIN_ACCOUNT_ID[family], family, kind: "main", home: null });
         main.signedIn = false;
         // Kept until a sign-in names it: Pi's never does.
@@ -839,6 +846,10 @@ export class Service {
         draft.accounts.unshift(main);
       }
       if (identity) handedOver = applyIdentity(main, identity, draft);
+      if (restoring) {
+        enforceSubscriptionLoginPair(draft, main, adapter.portable);
+        inheritSubscriptionLimits(draft, main);
+      }
       if (!main.label) main.label = `${FAMILY_LABEL[family]} (CLI login)`;
     });
     if (handedOver) this.forgetReading(MAIN_ACCOUNT_ID[family]);
@@ -861,6 +872,13 @@ export class Service {
     // sync further down would make the old one again.
     if (this.hasRecordedMoves(await this.store.read())) await this.finishRecordedMoves();
     const state = await this.store.read();
+    for (const family of FAMILIES) {
+      if (state.removedCliLogins[family] && this.availability.get(family)?.ok &&
+          now - (this.identityCheckedAt.get(MAIN_ACCOUNT_ID[family]) ?? 0) >= UPKEEP_MS) {
+        this.identityCheckedAt.set(MAIN_ACCOUNT_ID[family], now);
+        void this.ensureFamily(family).catch(() => undefined);
+      }
+    }
     for (const account of state.accounts) {
       // One still on record (both folders there, say) waits: its folder isn't settled.
       if (state.moves[account.id]) continue;
@@ -1544,6 +1562,21 @@ export class Service {
     this.attach(context.paseo);
     const family = (await this.families.resolve(context.paseo))[request.provider];
     if (!family) return undefined;
+    // A move a stop cut short is finished first, so no session opens on a folder that has moved.
+    if (this.hasRecordedMoves(await this.store.read())) await this.finishRecordedMoves();
+    const state = await this.store.read();
+    if (request.reason !== "create") {
+      if (this.removedCliThread(state, request.agentId, family)) return this.openRemovedCliThread(request, context.paseo, family);
+      const previousLogin = state.bindings[request.agentId]?.removedCliIdentity;
+      if (previousLogin) {
+        if (request.purpose === "history") return undefined;
+        let liveIdentity: Identity | undefined;
+        await settles(this.adapters[family].identity(null, { fresh: true }).then((identity) => { liveIdentity = identity; }), 3_000);
+        if (!liveIdentity?.signedIn || !sameAccountIdentity(family, previousLogin, liveIdentity)) {
+          return this.openRemovedCliThread(request, context.paseo, family);
+        }
+      }
+    }
     // A family known not to work here (Cursor off Linux, with a registry made on Linux, say) gives an
     // added account no env of its own: the session runs on the CLI login, so it isn't routed or
     // recorded. Until availability is first checked, sessions are routed as usual.
@@ -1553,15 +1586,12 @@ export class Service {
       return undefined;
     }
     const adapter = this.adapters[family];
-    // A move a stop cut short is finished first, so no session opens on a folder that has moved.
-    if (this.hasRecordedMoves(await this.store.read())) await this.finishRecordedMoves();
     const now = Date.now();
     const interactive = request.purpose === "interactive";
     // The first session a reload of ours opens is the one it rolls back if the reload fails.
     const reload = interactive ? this.reloads.get(request.agentId) : undefined;
     if (reload) reload.opens += 1;
     const ownReload = reload?.opens === 1;
-    const state = await this.store.read();
     const previousAccount = state.sessions[request.agentId]?.accountId ?? state.bindings[request.agentId]?.accountId;
     const source = previousAccount && (family === "claude" || family === "codex")
       ? await lookUpAgent(context.paseo, request.agentId)
@@ -1624,7 +1654,12 @@ export class Service {
     // An interactive session is recorded even when it opens on the account the last one did: when it
     // opened tells it from a session that has ended since (see `onAgentClosed`, `forgetEndedSessions`).
     if (bindingChanged(first.bind) || interactive) {
+      let removedWhileOpening = false;
       await this.store.update((draft) => {
+        if (decision.account.kind === "main" && draft.removedCliLogins[family]) {
+          removedWhileOpening = true;
+          return;
+        }
         // The pick is claimed here, with the binding it brings, so only one session gets it: one that
         // finds it taken or changed since it decided decides again on what's there now.
         if (decision.nextPick && !samePick(draft.nextAgent[family], decision.nextPick)) {
@@ -1645,6 +1680,7 @@ export class Service {
         draft.sessions[request.agentId] = session;
         if (opening) opening.session = session;
       });
+      if (removedWhileOpening) return this.openRemovedCliThread(request, context.paseo, family);
     }
     const { account } = decision;
     if (placement) placement.accountId = account.id;
@@ -3848,6 +3884,7 @@ export class Service {
    * `current` is the account its session runs on, which it keeps while that can stand in.
    */
   private routeFor(state: StoredState, agentId: string, family: Family, current?: string, paid = this.paidFor(family, agentId)): RouteDecision | null {
+    if (this.removedCliThread(state, agentId, family)) return null;
     const now = Date.now();
     return chooseAccount(state, {
       agentId,
@@ -3865,6 +3902,30 @@ export class Service {
       pendingOf: (id) => this.pendingOn(id, now),
       model: this.agentModels.get(agentId) ?? null,
     });
+  }
+
+  private removedCliThread(state: StoredState, agentId: string, family: Family): boolean {
+    const binding = state.bindings[agentId];
+    const main = mainAccount(state, family);
+    if (binding?.accountId === MAIN_ACCOUNT_ID[family] && binding.removedCliIdentity) {
+      return !main?.signedIn || main.disabled || !sameAccountIdentity(family, binding.removedCliIdentity, main);
+    }
+    return !!state.removedCliLogins[family] && !binding && !state.sessions[agentId];
+  }
+
+  private openRemovedCliThread(request: PluginSessionOpenRequest, paseo: PaseoApi, family: Family): PluginSessionOpenRequest | undefined {
+    // Read-only history still opens in the original CLI home.
+    if (request.purpose === "history") return undefined;
+    const label = `${FAMILY_LABEL[family]} CLI login`;
+    void this.appendRow(paseo, request.agentId, {
+      family, from: label, to: label, reason: "removed", resetsAt: null, continued: false,
+      continuedIn: null, toFamily: null, toProvider: null, outcome: "stayed",
+      detail: "This conversation belongs to the removed Codex login. Open its saved history, sign in to the original account to resume, or start a new agent on another account.",
+      at: new Date().toISOString(),
+    });
+    // Paseo's hook only patches the request and falls back to the host login on exceptions.
+    // Codex rejects a file as its home before it can open an interactive session on another login.
+    return { ...request, env: { ...request.env, CODEX_HOME: statePath() } };
   }
 
   /** While spreading is on: per family, the account a new agent naming none would start on. */
@@ -5396,17 +5457,32 @@ export class Service {
     const state = await this.store.read();
     const account = findAccount(state, accountId);
     if (!account) throw new Error("That account no longer exists.");
-    if (account.kind === "main") {
+    const cliLogin = account.kind === "main";
+    if (cliLogin && account.family !== "codex") {
       throw new Error("Your CLI login can't be removed here. Sign out with `claude auth logout`, `codex logout`, `grok logout`, `cursor-agent logout`, Antigravity's /logout, or Pi's /logout instead.");
     }
+    const activeCliError = "This Codex CLI login still has an open session. Close or archive it before removing the login.";
+    if (cliLogin) {
+      const identity = await this.adapters[account.family].identity(null, { fresh: true }).catch(() => null);
+      if (!identity) throw new Error("Couldn't verify the Codex CLI sign-in. Check `codex login status` and try again.");
+      if (identity.signedIn) throw new Error("The Codex CLI is still signed in. Run `codex logout` yourself, then remove the account in ZeroSub.");
+    }
+    let cliAgents: AgentInfo[] = [];
     if (!this.adapters[account.family].portable) {
       // These conversations can't move to another ChatGPT account, so removing theirs would strand them.
       const families = await this.families.resolve(paseo);
-      const stranded = (await listAgents(paseo, false)).agents.filter(
+      const { agents, complete } = await listAgents(paseo, cliLogin, cliLogin);
+      if (cliLogin) cliAgents = agents.filter((agent) => families[agent.provider] === account.family);
+      if (cliLogin && (!complete || cliAgents.some((agent) =>
+        !agent.archived && isLive(agent.status) &&
+        this.runningOn(state, agent.id, account.family) === accountId
+      ))) throw new Error(activeCliError);
+      const stranded = agents.filter(
         (agent) =>
           families[agent.provider] === account.family &&
+          !agent.archived &&
           agent.hasHistory &&
-          (state.bindings[agent.id]?.accountId ?? state.sessions[agent.id]?.accountId) === accountId,
+          (state.bindings[agent.id]?.accountId ?? state.sessions[agent.id]?.accountId ?? (cliLogin ? accountId : undefined)) === accountId,
       );
       if (stranded.length > 0) {
         const one = stranded.length === 1;
@@ -5425,10 +5501,22 @@ export class Service {
     // user's: removing its account only takes it out of ZeroSub, and its folder, sign-in or key and
     // script stay. Asked to, it's signed out too, once nothing runs on it. A Pi or Claude API account's
     // sign-in is the key in its folder, which stays, so there's nothing to sign out.
-    const kept = account.home !== null && !(await isOwnHome(account.home));
+    const kept = !cliLogin && account.home !== null && !(await isOwnHome(account.home));
     const signsOut = kept && signOut && account.family !== "pi" && account.auth !== "api" && !(await reachesCliHome(account.home!));
     await this.store.update((draft) => {
       const removed = findAccount(draft, accountId);
+      if (cliLogin) {
+        if (Object.values(draft.sessions).some((session) => session.accountId === accountId)) throw new Error(activeCliError);
+        // Existing unbound threads belong to the CLI login, including archives. Keep that
+        // ownership after the CLI slot is registered again with a different login.
+        const at = new Date().toISOString();
+        for (const { id } of cliAgents) {
+          if (!draft.bindings[id] && !(draft.sessions[id] ?? state.sessions[id])) {
+            draft.bindings[id] = { accountId, source: "thread", at };
+          }
+        }
+        draft.removedCliLogins[account.family] = true;
+      }
       const peer = removed && subscriptionLoginPeer(draft, removed);
       if (removed && peer?.kind === "main" && peer.signedIn && peer.disabled && peer.pausedFor === removed.id) {
         peer.disabled = false;
@@ -5438,21 +5526,24 @@ export class Service {
       for (const entry of draft.accounts) {
         if (entry.pausedFor === accountId) delete entry.pausedFor;
       }
-      if (account.home && (!kept || signsOut)) {
+      if (!cliLogin && account.home && (!kept || signsOut)) {
         draft.cleanup[account.home] = { family: account.family, accountId, why: "removed", at: new Date().toISOString(), ...(signsOut ? { signOutOnly: true } : {}) };
       }
       for (const [agentId, binding] of Object.entries(draft.bindings)) {
-        if (binding.accountId === accountId) delete draft.bindings[agentId];
+        if (binding.accountId !== accountId) continue;
+        if (cliLogin) binding.removedCliIdentity ??= { identity: account.identity, email: account.email };
+        else delete draft.bindings[agentId];
       }
       if (draft.defaults[account.family] === accountId) draft.defaults[account.family] = null;
       dropNextPick(draft, account);
     });
+    this.setUsage(accountId, null);
+    this.egress.delete(accountId);
+    if (cliLogin) return { affected: 0, moves: emptySummary() };
     // A sign-in into it that's still going would otherwise add it back when it finishes.
     for (const login of this.logins.values()) {
       if (login.accountId === accountId && !login.finishedAt) await this.cancelLogin(login.id);
     }
-    this.setUsage(accountId, null);
-    this.egress.delete(accountId);
     if (isLastResort(account)) await this.apiUsage.forget(accountId).catch((error: unknown) => log(`could not forget ${account.label}'s token counts`, error));
     if (account.home && kept) {
       const what = signsOut ? "it's signed out once nothing runs on it, and its files and script stay" : "its files and script stay";
@@ -6971,6 +7062,11 @@ function applyIdentity(account: StoredAccount, identity: Identity, state: Stored
   account.limitedAt = null;
   account.limitSource = undefined;
   account.modelLimits = {};
+  inheritSubscriptionLimits(state, account);
+  return true;
+}
+
+function inheritSubscriptionLimits(state: StoredState, account: StoredAccount): void {
   const now = Date.now();
   const twins = sameSubscription(state, account);
   const limited = twins.find((other) => isLimited(other, now));
@@ -6984,7 +7080,6 @@ function applyIdentity(account: StoredAccount, identity: Identity, state: Stored
       if (Date.parse(limit.until) > now) account.modelLimits[scope] = limit;
     }
   }
-  return true;
 }
 
 function enforceSubscriptionLoginPair(state: StoredState, account: StoredAccount, portable: boolean): void {

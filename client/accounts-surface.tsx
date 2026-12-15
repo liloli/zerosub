@@ -612,7 +612,7 @@ function AccountCard({
       key: "remove",
       icon: "Trash2",
       label: "Remove",
-      tooltip: account.externalHome ? "Remove from ZeroSub only: its sign-in, files and launcher stay" : api
+      tooltip: account.kind === "main" ? removeText(account).tooltip : account.externalHome ? "Remove from ZeroSub only: its sign-in, files and launcher stay" : api
           ? "Remove: delete its saved key"
           : "Remove: sign it out and delete its saved login",
       tone: "danger",
