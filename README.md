@@ -5,7 +5,7 @@
 This fork branch builds on upstream ZeroSub v1.40.0 and adds:
 
 - **Antigravity quota monitor and isolated sign-out.** Read-only 5-hour and weekly quotas with reset times, grouped as `agy` reports them. Removing an added account never signs out the host login.
-- **CLI login removal and recovery.** After you sign out of the Claude, Codex or Antigravity CLI, remove its account from ZeroSub. Its old conversations don't fall back to another login.
+- **CLI login removal and recovery.** After you sign out of the Claude, Codex or Antigravity CLI, remove its account from ZeroSub. Old conversations bound to that login don't fall back to another one.
 - **NotebookLM accounts.** Separate sign-ins with per-account quota and quota-aware account picking. Requires an external NotebookLM helper.
 - **OpenCode Go quota card.** 5-hour, weekly and monthly usage with reset times, for a single account.
 - **Orchestration-safe routing.** Role-tagged and continued agents are held back from automatic moves to another provider (`control` agents excepted).

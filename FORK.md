@@ -18,7 +18,8 @@ Applies to Claude, Codex and Antigravity. ZeroSub does not sign the CLI out for 
 3. Choose **Remove** on the account card.
 
 - Removal is refused if ZeroSub cannot confirm the sign-out. A desktop Antigravity login also needs a readable keyring.
-- Saved history still opens. An old conversation resumes only after you sign in to its original account. A Claude conversation can instead be moved to another Claude account with the account button.
+- Saved history still opens. An old conversation bound to the removed login resumes only after you sign in to its original account. A Claude conversation can instead be moved to another Claude account with the account button.
+- An old conversation with no binding and unknown ownership is not protected: it can be routed to another account.
 - If the original Antigravity account could not be identified, the app warns you, and those conversations become history-only.
 - To restore the account, sign in to the CLI again. ZeroSub picks it up automatically.
 
