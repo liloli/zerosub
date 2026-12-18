@@ -17,12 +17,13 @@ export async function notebookLMRegistry() {
 }
 
 /** The profile belongs to NotebookLM. Removing it here unregisters it from ZeroSub. */
-export async function changeNotebookLM(profile: string, action: "enable" | "disable" | "remove"): Promise<void> {
+export async function changeNotebookLM(profile: string, action: "enable" | "disable" | "remove" | "rename", label?: string): Promise<void> {
   await new StateStore().update((draft) => {
     const accounts = draft.notebooklmAccounts ?? [];
     const account = accounts.find((entry) => notebookLMProfile(entry) === profile);
     if (!account) throw new Error("NotebookLM profile is not registered.");
     if (action === "remove") draft.notebooklmAccounts = accounts.filter((entry) => entry !== account);
+    else if (action === "rename") Object.assign(account, { label: label!, autoLabel: false });
     else account.disabled = action === "disable";
   });
 }

@@ -445,6 +445,8 @@ const extrasReply = z.object({ ok: z.literal(true) });
 const localProfile = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/);
 export const manageNotebookLM = defineRpc({
   name: "zerosub.notebooklm.manage",
-  input: z.object({ profile: localProfile, action: z.enum(["enable", "disable", "remove"]) }),
+  input: z
+    .object({ profile: localProfile, action: z.enum(["enable", "disable", "remove", "rename"]), label: z.string().trim().min(1).max(40).optional() })
+    .refine((input) => input.action !== "rename" || input.label !== undefined, "Renaming needs a label."),
   output: extrasReply,
 });

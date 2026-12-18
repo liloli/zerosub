@@ -155,8 +155,8 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true as const, movedAgents: affected, moves };
   });
   server.handle(setNextAgentAccount, ({ accountId, enabled }) => service.setNextAgent(accountId, enabled));
-  server.handle(manageNotebookLM, async ({ profile, action }) => {
-    await changeNotebookLM(profile, action);
+  server.handle(manageNotebookLM, async ({ profile, action, label }) => {
+    await changeNotebookLM(profile, action, label);
     await notebooklm.reloadAccounts();
     return { ok: true as const };
   });

@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StateViewSchema } from "../shared/model";
-import { NotebookLMMonitor, parseNotebookLMUsage } from "./notebooklm";
+import { manageNotebookLM } from "../shared/rpc";
+import { NotebookLMMonitor, changeNotebookLM, notebookLMRegistry, parseNotebookLMUsage } from "./notebooklm";
 import type { RunResult, run } from "./process";
 import { Service } from "./service";
 import { StateStore } from "./state";
@@ -256,6 +257,14 @@ describe("NotebookLM usage", () => {
   });
 });
 
+it("accepts a rename only with a non-blank label", () => {
+  const input = manageNotebookLM.input;
+  expect(input.parse({ profile: "work", action: "rename", label: " Study " })).toMatchObject({ label: "Study" });
+  expect(input.safeParse({ profile: "work", action: "rename" }).success).toBe(false);
+  expect(input.safeParse({ profile: "work", action: "rename", label: "  " }).success).toBe(false);
+  expect(input.safeParse({ profile: "work", action: "disable" }).success).toBe(true);
+});
+
 it("logs in and registers a second local profile, then disables, enables and unregisters it", async () => {
   const home = join(directory, "nlm");
   const paseo = join(directory, "paseo");
@@ -300,6 +309,14 @@ print(json.dumps(dict(ok=True, status="ready", windows={
     await cmd("enable", "work");
     expect(JSON.parse((await cmd("pick")).stdout).chosen).toBe("work");
     await expect(cmd("remove", "work")).rejects.toHaveProperty("code", 2);
+    await expect(cmd("rename", "work", "  ")).rejects.toHaveProperty("code", 2);
+    await expect(cmd("rename", "missing", "Work")).rejects.toHaveProperty("code", 2);
+    expect(JSON.parse((await cmd("rename", "work", " Work notes ")).stdout)).toEqual({ ok: true, profile: "work", action: "rename", label: "Work notes" });
+    await monitor.reloadAccounts();
+    expect(monitor.view().accounts.map(({ label }) => label)).toEqual(["personal", "Work notes"]);
+    await changeNotebookLM("work", "rename", "Study");
+    expect((await notebookLMRegistry()).notebooklmAccounts.find((account) => account.label === "Study")).toMatchObject({ autoLabel: false });
+    await monitor.refresh();
     await cmd("remove", "work", "--yes");
     expect(JSON.parse((await cmd("pick")).stdout).chosen).toBe("personal");
     const restarted = new NotebookLMMonitor(runner, () => now, cachePath);

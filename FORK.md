@@ -37,6 +37,7 @@ scripts/notebooklm login work      # sign in and register the profile "work"
 scripts/notebooklm register work   # register a profile that is already signed in
 scripts/notebooklm pick            # print the profile with usable quota and most 5-hour room
 scripts/notebooklm disable work    # or: enable work
+scripts/notebooklm rename work "Study notes"  # name shown in ZeroSub, up to 40 characters
 scripts/notebooklm remove work --yes
 scripts/notebooklm --profile work <notebooklm command>
 ```
@@ -75,7 +76,7 @@ The read-only `zerosub.state` RPC gains these optional fields. All three have `s
 | `opencodeGo` | `windows[]`: `id`, `label`, `usedPercent`, `resetsAt`. |
 | `notebooklm` | `accounts[]`: `profile`, `label`, `disabled`, `status`, `windows[]` (`usedPercent` may be `null`), `lastSuccessAt`, `error`. |
 
-The fork also adds the `zerosub.notebooklm.manage` RPC: `{ "profile": "work", "action": "enable" | "disable" | "remove" }`.
+The fork also adds the `zerosub.notebooklm.manage` RPC: `{ "profile": "work", "action": "enable" | "disable" | "remove" | "rename" }`; `rename` also takes `label`.
 
 ## Install this branch
 

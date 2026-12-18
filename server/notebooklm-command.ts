@@ -12,7 +12,7 @@ const root = process.env.ZEROSUB_ROOT!;
 
 async function main(args: string[]): Promise<number> {
   if (!args.length || args[0] === "--help") {
-    console.log("Usage: notebooklm login <profile> | register <profile>... | enable <profile> | disable <profile> | remove <profile> --yes | pick | [--profile <registered-profile>] <NotebookLM command>");
+    console.log("Usage: notebooklm login <profile> | register <profile>... | enable <profile> | disable <profile> | rename <profile> <label> | remove <profile> --yes | pick | [--profile <registered-profile>] <NotebookLM command>");
     return 0;
   }
 
@@ -26,6 +26,17 @@ async function main(args: string[]): Promise<number> {
     }
     await changeNotebookLM(profile, command);
     console.log(JSON.stringify({ ok: true, profile, action: command }));
+    return 0;
+  }
+
+  if (command === "rename") {
+    const label = args[2]?.trim();
+    if (!profile || !validProfile(profile) || args.length !== 3 || !label || label.length > 40) {
+      console.error("Pass a registered profile and a name of 1 to 40 characters.");
+      return 2;
+    }
+    await changeNotebookLM(profile, command, label);
+    console.log(JSON.stringify({ ok: true, profile, action: command, label }));
     return 0;
   }
 

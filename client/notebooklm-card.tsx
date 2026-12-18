@@ -1,11 +1,12 @@
 import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { Modal } from "@getpaseo/plugin/client/react-native";
+import { Modal, TextInput } from "@getpaseo/plugin/client/react-native";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { formatAge } from "../shared/format";
 import type { NotebookLMView } from "../shared/model";
 import { manageNotebookLM } from "../shared/rpc";
 import type { ZeroSubStore } from "./store";
+import { useInputStyle } from "./pi-accounts";
 import { PlatformIcon } from "./platform-icon";
 import { orderUsageWindows } from "./quota-display";
 import { Button, Card, QuotaBar, QuotaBarGrid, quotaRemainingPercent, useText } from "./ui";
@@ -27,21 +28,29 @@ export function NotebookLMCard({
   const isPanel = compact !== undefined;
   const [adding, setAdding] = useState(false);
   const [remove, setRemove] = useState<string | null>(null);
+  const [rename, setRename] = useState<{ profile: string; label: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const inputStyle = useInputStyle(theme);
 
-  async function change(profile: string, action: "enable" | "disable" | "remove") {
+  async function change(profile: string, action: "enable" | "disable" | "remove" | "rename", label?: string) {
     setBusy(true);
     setFailed(false);
     try {
-      await store!.rpc(manageNotebookLM, { profile, action });
+      await store!.rpc(manageNotebookLM, { profile, action, label });
       setRemove(null);
+      setRename(null);
       await store!.refresh();
     } catch {
       setFailed(true);
     } finally {
       setBusy(false);
     }
+  }
+
+  function saveName() {
+    const label = rename?.label.trim();
+    if (rename && label && !busy) void change(rename.profile, "rename", label);
   }
 
   const header = (
@@ -76,13 +85,32 @@ export function NotebookLMCard({
           </Modal.Content>
         </Modal>
       ) : null}
-      {failed && !remove ? <Text style={text.warning}>Could not update this profile.</Text> : null}
+      {rename ? (
+        <Modal title="Rename account" open onOpenChange={(open) => { if (!open && !busy) setRename(null); }}>
+          <Modal.Content>
+            <TextInput
+              value={rename.label}
+              onChangeText={(label) => setRename({ profile: rename.profile, label })}
+              autoFocus
+              maxLength={40}
+              placeholder="Account name"
+              placeholderTextColor={theme.colors.foregroundMuted}
+              onSubmitEditing={saveName}
+              style={inputStyle}
+              accessibilityLabel="Account name"
+            />
+            {failed ? <Text style={text.warning}>Could not rename this profile.</Text> : null}
+            <Button theme={theme} label="Save" busy={busy} disabled={!rename.label.trim()} onPress={saveName} />
+          </Modal.Content>
+        </Modal>
+      ) : null}
+      {failed && !remove && !rename ? <Text style={text.warning}>Could not update this profile.</Text> : null}
       <View style={{ gap: isPanel ? 8 : 12 }}>
         {usage.accounts.map((account) => {
           const windows = orderUsageWindows(account.windows);
           return (
             <View key={account.profile} style={{ gap: isPanel ? 4 : 6 }}>
-              <Text style={[text.small, { color: theme.colors.foreground }]}>{account.label}{account.disabled ? " · Disabled" : ""}</Text>
+              <Text style={text.strong} numberOfLines={1}>{account.label}{account.disabled ? " · Disabled" : ""}</Text>
               <View style={{ opacity: account.status === "stale" ? 0.55 : 1 }}>
                 {windows.length > 0 ? (
                   <QuotaBarGrid
@@ -110,6 +138,8 @@ export function NotebookLMCard({
               ) : null}
               {store ? (
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  <Button theme={theme} size="small" label="Rename" disabled={busy}
+                    onPress={() => { setFailed(false); setRename({ profile: account.profile, label: account.label }); }} />
                   <Button theme={theme} size="small" label={account.disabled ? "Enable" : "Disable"} disabled={busy}
                     onPress={() => void change(account.profile, account.disabled ? "enable" : "disable")} />
                   <Button theme={theme} size="small" label="Remove" disabled={busy} onPress={() => { setFailed(false); setRemove(account.profile); }} />
