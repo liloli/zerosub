@@ -4846,10 +4846,7 @@ export class Service {
     const pacedFamilies = new Set(
       FAMILIES.filter((family) => state.accounts.filter((other) => other.family === family && canStandIn(other, now, null, this.usage.get(other.id))).length > 1),
     );
-    const visibleAccounts = state.accounts.filter((account) =>
-      account.family !== "antigravity" || account.kind !== "main" || account.signedIn || (counts.get(account.id) ?? 0) > 0,
-    );
-    const accounts: AccountView[] = visibleAccounts.map((account) => {
+    const accounts: AccountView[] = state.accounts.map((account) => {
       const ceiling = quotaCeilingHit(account, this.usage.get(account.id), now, null);
       const limited = isLimited(account, now) || !!ceiling;
       const proxy = proxies.get(account.id);

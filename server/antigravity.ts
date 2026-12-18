@@ -197,7 +197,10 @@ interface GatewayAccount {
 const gatewayPath = (home: string) => join(home, "zerosub-gateway.json");
 
 async function readGateway(home: string): Promise<GatewayAccount | undefined> {
-  return await readJson(gatewayPath(home)) as GatewayAccount | undefined;
+  return await readJson(gatewayPath(home)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOTDIR") return undefined;
+    throw error;
+  }) as GatewayAccount | undefined;
 }
 
 export function normalizeAntigravityGatewayUrl(input: string | null): string {

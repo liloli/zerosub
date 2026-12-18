@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PluginHookContext, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { missingAdapter, ProgressEmitter } from "./adapter";
+import { missingAdapter, ProgressEmitter, type EnvPatch } from "./adapter";
 import { AntigravityAdapter, AntigravityMonitor } from "./antigravity";
 import type { FamilyResolver } from "./families";
 import { statePath } from "./paths";
@@ -61,7 +61,8 @@ printf '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":
       portable: family === "claude",
       available: async () => ({ ok: true, detail: null }),
       identity: async (home: string | null) => home === null ? main : newLogin,
-      env: async (home: string | null) => home ? { [homeKey]: home } : {},
+      env: async (home: string | null): Promise<EnvPatch> =>
+        family === "antigravity" ? quotaAdapter.env(home) : home ? { [homeKey]: home } : {},
       prepareHome: async (home: string) => { await mkdir(home, { recursive: true }); },
       login: async () => Object.assign(new ProgressEmitter(), {
         finished: Promise.resolve({ ok: true, message: null }),
@@ -214,6 +215,18 @@ printf '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":
   });
 
   if (family === "antigravity") {
+    it("still lists a signed-out CLI login so it can be removed", async () => {
+      const { service, paseo, signOut } = await setup();
+      service.signOutRecheckMs = 0;
+      await service["startUp"]();
+      signOut();
+      await service["refreshIdentity"](mainId);
+      const view = await service.view(paseo);
+      expect(view.accounts).toMatchObject([{ id: mainId, status: "signed_out", agentCount: 0 }]);
+      await expect(service.remove(paseo, mainId)).resolves.toMatchObject({ affected: 0 });
+      expect((await service.view(paseo)).accounts).toEqual([]);
+    });
+
     it("requires consent before removing a login that cannot be verified for resuming its history", async () => {
       const { store, service, paseo, open, signIn, signOut } = await setup();
       await store.update((draft) => {
