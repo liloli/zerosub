@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { codexFastExpiresAt } from "../shared/codex-fast-date";
 import { accountSubtitle, describeReopen, formatAge, formatCredits, formatExtraUsage, formatPlan, isDisabled, staleNotice, usageSummary } from "../shared/format";
-import { FAMILY_LABEL, HAND_OFF, shownFamilies, type AccountView, type AntigravityView, type Family, type StateView } from "../shared/model";
+import { FAMILIES, FAMILY_LABEL, HAND_OFF, type AccountView, type AntigravityView, type Family, type StateView } from "../shared/model";
 import { preferences } from "../shared/preferences";
 import {
   clearAccountLimit,
@@ -56,9 +56,6 @@ export function AccountsSurface(props: PluginSurfaceProps & { store: ZeroSubStor
   // Keep usage moving while the screen is open.
   useEffect(() => store.watch(VISIBLE_POLL_MS), [store]);
 
-  // An optional provider (Pi, Grok, Cursor) shows once its CLI login is registered (its CLI is there,
-  // and for Grok and Cursor a Paseo provider runs it) or an account of it was added.
-  const families = shownFamilies(state?.accounts ?? []);
   const antigravity = state?.antigravity?.status !== "unavailable" ? state?.antigravity : undefined;
   const hasAntigravityMain = state?.accounts.some((account) => account.family === "antigravity" && account.kind === "main");
   return (
@@ -136,7 +133,7 @@ export function AccountsSurface(props: PluginSurfaceProps & { store: ZeroSubStor
         {!state && !error ? <Text style={text.muted}>Loading accounts…</Text> : null}
 
         {state
-          ? families.map((family) => (
+          ? FAMILIES.map((family) => (
               <FamilySection
                 key={family}
                 family={family}
@@ -156,7 +153,7 @@ export function AccountsSurface(props: PluginSurfaceProps & { store: ZeroSubStor
           <Card theme={theme}><AntigravityUsage theme={theme} usage={antigravity} title="Antigravity" /></Card>
         ) : null}
         {state?.opencodeGo ? <OpenCodeGoCard theme={theme} usage={state.opencodeGo} /> : null}
-        {state?.notebooklm ? <NotebookLMCard theme={theme} usage={state.notebooklm} /> : null}
+        {state?.notebooklm ? <NotebookLMCard theme={theme} usage={state.notebooklm} store={store} /> : null}
 
         <AutomationSettings theme={theme} compact={layout.compact} />
       </ScrollView>
@@ -493,7 +490,11 @@ function AccountCard({
     setBusy("remove");
     try {
       const signingOut = signOut && offersSignOut(account);
-      const result = await store.rpc(removeAccount, { accountId: account.id, ...(signingOut ? { signOut: true } : {}) });
+      const result = await store.rpc(removeAccount, {
+        accountId: account.id,
+        ...(signingOut ? { signOut: true } : {}),
+        ...(account.kind === "main" && account.family === "antigravity" && !account.email ? { confirmHistoryLoss: true } : {}),
+      });
       const removed = !account.externalHome
         ? `Removed ${account.label}`
         : signingOut

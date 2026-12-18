@@ -2,7 +2,6 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { shownFamilies } from "../shared/model";
 import type { FamilyAdapter } from "./adapter";
 import { absentPi } from "./fakes.test-support";
 import { familiesFromConfig, grokCommand, type FamilyResolver } from "./families";
@@ -315,12 +314,6 @@ async function grokService(accounts: StoredAccount[], grok?: FamilyAdapter): Pro
 }
 
 describe("Grok is optional", () => {
-  it("shows on the Accounts screen only once its CLI login is registered or an account of it was added", () => {
-    expect(shownFamilies([])).toEqual(["claude", "codex"]);
-    expect(shownFamilies([{ family: "grok" }])).toEqual(["claude", "codex", "grok"]);
-    expect(shownFamilies([{ family: "pi" }, { family: "claude" }])).toEqual(["claude", "codex", "pi"]);
-  });
-
   it("isn't missed where it isn't there, until a Grok account was added", async () => {
     const notInstalled = expect.arrayContaining([expect.stringContaining("Grok isn't installed")]);
     // Grok missing, and a service given no Grok adapter at all.

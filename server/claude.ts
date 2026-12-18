@@ -172,7 +172,7 @@ export class ClaudeAdapter implements FamilyAdapter {
       timeoutMs: 30_000,
     });
     const status = parseJsonObject(result.stdout);
-    if (!status) throw new Error(result.stderr.trim() || "Could not read Claude sign-in status");
+    if (result.timedOut || typeof status?.loggedIn !== "boolean") throw new Error("Could not read Claude sign-in status");
     const signedIn = status.loggedIn === true;
     // Claude Code takes a Keychain entry it couldn't read (keychain locked, `security` slower than its
     // 2 s limit) for no sign-in, so "signed out" only stands once the entry says so too.

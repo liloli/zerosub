@@ -131,6 +131,30 @@ export function detectCodexLimit(event: TurnEvent, now: Date = new Date()): Limi
   return null;
 }
 
+// Quota notice and countdown from ZeroSub PR #155 (MIT).
+export function detectAntigravityLimit(event: TurnEvent, now = new Date()): LimitHit | null {
+  // ACP can surface this exact provider notice as the final reply.
+  const failures = event.outcome.kind === "failed" ? notices(event, false) : [];
+  const stop = { message: "Antigravity throttled or refused the request.", kind: "window" as const, resetsAt: null, retryOnly: true };
+  if (failures.some((text) => /\bToS\b|suspend|account.{0,20}(disabled|banned)|terms of service/i.test(text))) return stop;
+  const individual = /^(?:⚠️?\s*)?(?:(?:RESOURCE_EXHAUSTED \(code 429\)|error):\s*)?Individual quota reached\. Please upgrade your subscription to increase your limits\. Resets in ((?:\d+[hms])+)[.!]?$/i;
+  for (const text of notices(event, true)) {
+    const line = firstLine(text);
+    const match = individual.exec(line);
+    if (!match) continue;
+    const seconds = [...match[1]!.matchAll(/(\d+)([hms])/gi)].reduce(
+      (sum, [, count, unit]) => sum + Number(count) * (unit?.toLowerCase() === "h" ? 3600 : unit?.toLowerCase() === "m" ? 60 : 1), 0,
+    );
+    const reset = new Date(now.getTime() + seconds * 1000);
+    return { message: line, kind: "window", resetsAt: seconds > 0 && Number.isFinite(reset.getTime()) ? reset.toISOString() : null };
+  }
+  const message = failures.find((text) => /(?:^|:\s*)The quota has been exceeded\.?$/i.test(firstLine(text)));
+  if (message) return { message: firstLine(message), kind: "window", resetsAt: null };
+  // The WorkingFlow agy classifier also recognizes generic throttles and policy refusals.
+  // These do not establish an individual quota, so the session must stop rather than retry elsewhere.
+  return failures.some((text) => /resource[_ -]exhausted|quota.{0,30}(exceed|exhaust|limit)|rate[_ -]limit|too many requests|\b429\b/i.test(text)) ? stop : null;
+}
+
 /** A turn that failed because the account's login is no longer valid. */
 export function detectClaudeSignOut(event: TurnEvent): string | null {
   for (const text of notices(event, true)) if (CLAUDE_SIGNED_OUT.test(firstLine(text))) return firstLine(text);

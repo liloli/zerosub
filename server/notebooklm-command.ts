@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { NOTEBOOKLM_SCRIPT, notebookLMProfile, notebookLMRegistry, parseNotebookLMUsage } from "./notebooklm";
+import { NOTEBOOKLM_SCRIPT, changeNotebookLM, notebookLMProfile, notebookLMRegistry, parseNotebookLMUsage } from "./notebooklm";
 import { run } from "./process";
 import { chooseAccount, isUsable } from "./routing";
 import { NotebookLMRegistryAccountSchema, StateStore } from "./state";
@@ -12,17 +12,36 @@ const root = process.env.ZEROSUB_ROOT!;
 
 async function main(args: string[]): Promise<number> {
   if (!args.length || args[0] === "--help") {
-    console.log("Usage: notebooklm register <local-profile>... | notebooklm pick | notebooklm [--profile <registered-profile>] <NotebookLM command>");
+    console.log("Usage: notebooklm login <profile> | register <profile>... | enable <profile> | disable <profile> | remove <profile> --yes | pick | [--profile <registered-profile>] <NotebookLM command>");
     return 0;
   }
 
-  if (args[0] === "register") {
+  const [command, profile] = args;
+  const validProfile = (name: string) => /^[a-z0-9][a-z0-9_-]*$/.test(name);
+  if (command === "enable" || command === "disable" || command === "remove") {
+    if (!profile || !validProfile(profile) || args.length !== (command === "remove" ? 3 : 2) ||
+        (command === "remove" && args[2] !== "--yes")) {
+      console.error("Pass a registered profile. To remove its ZeroSub registration, confirm with --yes.");
+      return 2;
+    }
+    await changeNotebookLM(profile, command);
+    console.log(JSON.stringify({ ok: true, profile, action: command }));
+    return 0;
+  }
+
+  if (command === "register" || command === "login") {
     const profiles = [...new Set(args.slice(1))];
-    if (!profiles.length || profiles.some((profile) => !/^[a-z0-9][a-z0-9_-]*$/.test(profile))) {
+    if (!profiles.length || profiles.some((name) => !validProfile(name)) || (command === "login" && args.length !== 2)) {
       console.error("Provide local profile aliases using lowercase letters, digits, hyphens, or underscores");
       return 2;
     }
     const home = resolve(process.env.NOTEBOOKLM_HOME || join(homedir(), ".local", "share", "notebooklm"));
+    if (command === "login") {
+      const env = { ...process.env, NOTEBOOKLM_HOME: home };
+      delete (env as NodeJS.ProcessEnv).NOTEBOOKLM_AUTH_JSON;
+      const code = await interact(join(home, "venv", "bin", "notebooklm"), ["--profile", profiles[0]!, "login"], env);
+      if (code !== 0) return code;
+    }
     const accounts = await Promise.all(profiles.map(async (profile) => {
       const profileHome = join(home, "profiles", profile);
       if (!(await stat(join(profileHome, "storage_state.json"))).isFile()) throw new Error();
@@ -101,11 +120,12 @@ async function main(args: string[]): Promise<number> {
     return 0;
   }
 
+  return interact("python3", [NOTEBOOKLM_SCRIPT, ...args], { ...process.env, NOTEBOOKLM_PROFILE: chosen });
+}
+
+function interact(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   return new Promise((resolve) => {
-    const child = spawn("python3", [NOTEBOOKLM_SCRIPT, ...args], {
-      stdio: "inherit",
-      env: { ...process.env, NOTEBOOKLM_PROFILE: chosen },
-    });
+    const child = spawn(command, args, { stdio: "inherit", env });
     child.once("error", () => resolve(2));
     child.once("exit", (code) => resolve(code ?? 1));
   });

@@ -1,24 +1,48 @@
 import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import { Modal } from "@getpaseo/plugin/client/react-native";
+import { useState } from "react";
 import { Text, View } from "react-native";
 import { formatAge } from "../shared/format";
 import type { NotebookLMView } from "../shared/model";
+import { manageNotebookLM } from "../shared/rpc";
+import type { ZeroSubStore } from "./store";
 import { PlatformIcon } from "./platform-icon";
 import { orderUsageWindows } from "./quota-display";
-import { Card, QuotaBar, QuotaBarGrid, quotaRemainingPercent, useText } from "./ui";
+import { Button, Card, QuotaBar, QuotaBarGrid, quotaRemainingPercent, useText } from "./ui";
 
 export function NotebookLMCard({
   theme,
   usage,
   compact,
   twoColumns = true,
+  store,
 }: {
   theme: PluginWorkspacePanelProps["theme"];
   usage: NotebookLMView;
   compact?: boolean;
   twoColumns?: boolean;
+  store?: ZeroSubStore;
 }) {
   const text = useText(theme);
   const isPanel = compact !== undefined;
+  const [adding, setAdding] = useState(false);
+  const [remove, setRemove] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function change(profile: string, action: "enable" | "disable" | "remove") {
+    setBusy(true);
+    setFailed(false);
+    try {
+      await store!.rpc(manageNotebookLM, { profile, action });
+      setRemove(null);
+      await store!.refresh();
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const header = (
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
@@ -33,12 +57,32 @@ export function NotebookLMCard({
   const content = (
     <>
       {header}
+      {store ? <Button theme={theme} label="Add NotebookLM account" icon="Plus" size="small" onPress={() => setAdding(true)} /> : null}
+      {adding ? (
+        <Modal title="Add NotebookLM account" open onOpenChange={setAdding}>
+          <Modal.Content>
+            <Text style={text.muted}>On the ZeroSub host, open the checkout and run this command with a new profile name. Finish Google sign-in in the browser it opens.</Text>
+            <Text selectable style={text.small}>scripts/notebooklm login work</Text>
+            <Text style={text.muted}>For a profile already signed in, use scripts/notebooklm register work.</Text>
+          </Modal.Content>
+        </Modal>
+      ) : null}
+      {remove ? (
+        <Modal title={`Remove ${remove}?`} open onOpenChange={(open) => { if (!open && !busy) setRemove(null); }}>
+          <Modal.Content>
+            <Text style={text.muted}>Remove this profile from ZeroSub. Its NotebookLM login and notebooks stay available.</Text>
+            {failed ? <Text style={text.warning}>Could not remove this profile.</Text> : null}
+            <Button theme={theme} label="Remove profile" tone="danger" busy={busy} onPress={() => void change(remove, "remove")} />
+          </Modal.Content>
+        </Modal>
+      ) : null}
+      {failed && !remove ? <Text style={text.warning}>Could not update this profile.</Text> : null}
       <View style={{ gap: isPanel ? 8 : 12 }}>
         {usage.accounts.map((account) => {
           const windows = orderUsageWindows(account.windows);
           return (
             <View key={account.profile} style={{ gap: isPanel ? 4 : 6 }}>
-              <Text style={[text.small, { color: theme.colors.foreground }]}>{account.label}</Text>
+              <Text style={[text.small, { color: theme.colors.foreground }]}>{account.label}{account.disabled ? " · Disabled" : ""}</Text>
               <View style={{ opacity: account.status === "stale" ? 0.55 : 1 }}>
                 {windows.length > 0 ? (
                   <QuotaBarGrid
@@ -63,6 +107,13 @@ export function NotebookLMCard({
               </View>
               {account.status === "stale" && account.windows.length > 0 ? (
                 <Text style={text.warning}>{account.error ?? "Stale / unknown"}</Text>
+              ) : null}
+              {store ? (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  <Button theme={theme} size="small" label={account.disabled ? "Enable" : "Disable"} disabled={busy}
+                    onPress={() => void change(account.profile, account.disabled ? "enable" : "disable")} />
+                  <Button theme={theme} size="small" label="Remove" disabled={busy} onPress={() => { setFailed(false); setRemove(account.profile); }} />
+                </View>
               ) : null}
             </View>
           );

@@ -27,24 +27,15 @@ export const OPENCODE_LABEL = "OpenCode";
  */
 export const OTHER_FAMILY: Record<Family, Family | null> = { claude: "codex", codex: "claude", pi: null, grok: null, cursor: null, antigravity: null };
 
-/**
- * Families not every Paseo user runs: one shows once its CLI login is registered (its CLI is there,
- * and for Grok and Cursor a Paseo provider runs it) or an account of it was added, and its CLI is only
- * missed once an account of it was added.
- */
+/** Families whose missing CLI only warrants a warning after an account was added. */
 export const OPTIONAL: Record<Family, boolean> = { claude: false, codex: false, pi: true, grok: true, cursor: true, antigravity: true };
-
-/** The families the Accounts screen shows, given the accounts there are (the CLI logins registered included). */
-export function shownFamilies(accounts: readonly { family: Family }[]): Family[] {
-  return FAMILIES.filter((family) => !OPTIONAL[family] || accounts.some((account) => account.family === family));
-}
 
 /**
  * For a provider whose conversations can't change accounts in place: one with history carries on in a
  * new agent on the account picked for it (Codex's). False for Grok, Cursor and Antigravity, which stay on their
  * account until moving them is known to work; only new agents follow a pick or the default.
  */
-export const HAND_OFF: Record<Family, boolean> = { claude: true, codex: true, pi: true, grok: false, cursor: false, antigravity: false };
+export const HAND_OFF: Record<Family, boolean> = { claude: true, codex: true, pi: true, grok: false, cursor: false, antigravity: true };
 
 /** Stands for a proxy's password (or a user name with none) wherever the proxy is shown. */
 export const HIDDEN = "•••";
@@ -598,6 +589,7 @@ export type NotebookLMWindow = z.infer<typeof NotebookLMWindowSchema>;
 
 export const NotebookLMAccountSchema = z.object({
   profile: z.string(),
+  disabled: z.boolean().optional(),
   label: z.string(),
   status: z.enum(["loading", "ok", "stale", "error"]),
   windows: z.array(NotebookLMWindowSchema),

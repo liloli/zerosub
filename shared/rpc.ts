@@ -243,7 +243,7 @@ export type ReopenSummary = z.infer<typeof ReopenSummarySchema>;
 export const removeAccount = defineRpc({
   name: "zerosub.accounts.remove",
   /** `signOut`: also sign out an account whose folder stays (one kept outside ZeroSub's own); an older server ignores it. */
-  input: z.object({ accountId: z.string(), signOut: z.boolean().optional() }),
+  input: z.object({ accountId: z.string(), signOut: z.boolean().optional(), confirmHistoryLoss: z.boolean().optional() }),
   output: z.object({ ok: z.literal(true), movedAgents: z.number(), moves: ReopenSummarySchema.optional() }),
 });
 
@@ -433,4 +433,12 @@ export const setAgentAccount = defineRpc({
     allowLimited: z.boolean().optional(),
   }),
   output: ReopenSummarySchema,
+});
+
+const extrasReply = z.object({ ok: z.literal(true) });
+const localProfile = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/);
+export const manageNotebookLM = defineRpc({
+  name: "zerosub.notebooklm.manage",
+  input: z.object({ profile: localProfile, action: z.enum(["enable", "disable", "remove"]) }),
+  output: extrasReply,
 });

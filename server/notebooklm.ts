@@ -1,3 +1,4 @@
+import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { z } from "zod";
@@ -5,7 +6,7 @@ import { NotebookLMAccountSchema, type NotebookLMAccount, type NotebookLMView } 
 import { readJson, writeJsonAtomic } from "./json-file";
 import { dataDir, statePath } from "./paths";
 import { run } from "./process";
-import { StoredStateSchema, type NotebookLMRegistryAccount } from "./state";
+import { StateStore, StoredStateSchema, type NotebookLMRegistryAccount } from "./state";
 
 const REFRESH_MS = 10 * 60_000;
 const MANUAL_THROTTLE_MS = 15_000;
@@ -13,6 +14,17 @@ export const NOTEBOOKLM_SCRIPT = join(homedir(), ".agents", "skills", "notebookl
 
 export async function notebookLMRegistry() {
   return StoredStateSchema.parse(await readJson(statePath()) ?? {});
+}
+
+/** The profile belongs to NotebookLM. Removing it here unregisters it from ZeroSub. */
+export async function changeNotebookLM(profile: string, action: "enable" | "disable" | "remove"): Promise<void> {
+  await new StateStore().update((draft) => {
+    const accounts = draft.notebooklmAccounts ?? [];
+    const account = accounts.find((entry) => notebookLMProfile(entry) === profile);
+    if (!account) throw new Error("NotebookLM profile is not registered.");
+    if (action === "remove") draft.notebooklmAccounts = accounts.filter((entry) => entry !== account);
+    else account.disabled = action === "disable";
+  });
 }
 
 export function notebookLMProfile(account: Pick<NotebookLMRegistryAccount, "home">): string {
@@ -84,8 +96,7 @@ function failedAccount(account: NotebookLMAccount, code?: string): NotebookLMAcc
   const authInvalid = code === "auth_expired" || code === "auth_required";
   const keepCache = !authInvalid && account.lastSuccessAt !== null;
   return {
-    profile: account.profile,
-    label: account.label,
+    ...account,
     status: keepCache ? "stale" : "error",
     windows: keepCache ? account.windows : [],
     lastSuccessAt: keepCache ? account.lastSuccessAt : null,
@@ -112,7 +123,7 @@ export class NotebookLMMonitor {
     private readonly now = Date.now,
     private readonly path = join(dataDir(), "notebooklm-usage.json"),
     private readonly scriptPath = NOTEBOOKLM_SCRIPT,
-    private readonly accounts = async (): Promise<readonly Pick<NotebookLMRegistryAccount, "home" | "label">[]> =>
+    private readonly accounts = async (): Promise<readonly (Pick<NotebookLMRegistryAccount, "home" | "label"> & { disabled?: boolean })[]> =>
       (await notebookLMRegistry()).notebooklmAccounts,
   ) {
     this.state = {
@@ -153,27 +164,29 @@ export class NotebookLMMonitor {
   // Called by the service's existing upkeep timer; no additional poller.
   refresh(manual = false): Promise<void> {
     if (this.inFlight) return this.inFlight;
-    const now = this.now();
-    if (this.state.lastAttemptAt && now - Date.parse(this.state.lastAttemptAt) < (manual ? MANUAL_THROTTLE_MS : REFRESH_MS)) {
-      return Promise.resolve();
-    }
-    this.state = { ...this.state, refreshing: true, lastAttemptAt: new Date(now).toISOString() };
-    this.inFlight = this.fetch().finally(() => {
+    this.inFlight = this.fetch(manual).finally(() => {
       this.state = { ...this.state, refreshing: false };
       this.inFlight = null;
     });
     return this.inFlight;
   }
 
+  async reloadAccounts(): Promise<void> {
+    await this.loadAccounts();
+    void this.refresh();
+  }
+
   private async loadAccounts(): Promise<void> {
-    const accounts = (await this.accounts()).map(({ home, label }) => {
+    const accounts = (await this.accounts()).map(({ home, label, disabled }) => {
       const profile = notebookLMProfile({ home });
       const previous = this.state.accounts.find((account) => account.profile === profile);
-      return previous ? { ...previous, label } : {
-        profile, label, status: "loading" as const, windows: [], lastSuccessAt: null, error: null,
+      if (previous?.label === label && previous.disabled === disabled) return previous;
+      return previous ? { ...previous, label, disabled } : {
+        profile, label, disabled, status: "loading" as const, windows: [], lastSuccessAt: null, error: null,
       };
     });
-    this.state = { ...this.state, accounts };
+    const changed = accounts.length !== this.state.accounts.length || accounts.some((account, index) => account !== this.state.accounts[index]);
+    if (changed) this.state = { ...this.state, accounts, lastAttemptAt: null };
   }
 
   private async fetchAccount(account: NotebookLMAccount): Promise<NotebookLMAccount> {
@@ -190,8 +203,7 @@ export class NotebookLMMonitor {
       if (!parsed.ok) return failedAccount(account, parsed.code);
       if (result.code !== 0) throw new Error("NotebookLM usage command failed.");
       return {
-        profile: account.profile,
-        label: account.label,
+        ...account,
         status: "ok",
         windows: parsed.windows,
         lastSuccessAt: new Date(this.now()).toISOString(),
@@ -203,10 +215,15 @@ export class NotebookLMMonitor {
     }
   }
 
-  private async fetch(): Promise<void> {
+  private async fetch(manual: boolean): Promise<void> {
     try {
       await this.loadAccounts();
-      const accounts = await Promise.all(this.state.accounts.map((account) => this.fetchAccount(account)));
+      const now = this.now();
+      if (this.state.lastAttemptAt && now - Date.parse(this.state.lastAttemptAt) < (manual ? MANUAL_THROTTLE_MS : REFRESH_MS)) return;
+      this.state = { ...this.state, refreshing: true, lastAttemptAt: new Date(now).toISOString() };
+      const before = this.state.accounts;
+      const readings = await Promise.all(before.map((account) => account.disabled ? account : this.fetchAccount(account)));
+      const accounts = this.state.accounts.map((account) => readings[before.indexOf(account)] ?? account);
       const lastSuccessAt = latestSuccess(accounts);
       const status = accounts.every((account) => account.status === "ok")
         ? "ok"
@@ -223,9 +240,8 @@ export class NotebookLMMonitor {
         fetchedAt: account.lastSuccessAt,
         windows: account.windows,
       }] : []);
-      if (cachedAccounts.length > 0) {
-        await writeJsonAtomic(this.path, { accounts: cachedAccounts });
-      }
+      if (cachedAccounts.length) await writeJsonAtomic(this.path, { accounts: cachedAccounts });
+      else await rm(this.path, { force: true });
     } catch {
       this.state = {
         ...this.state,

@@ -3,6 +3,7 @@ import { StringDecoder } from "node:string_decoder";
 
 export interface RunResult {
   code: number | null;
+  spawnError?: string;
   stdout: string;
   stderr: string;
   timedOut: boolean;
@@ -23,6 +24,7 @@ export function run(
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let spawnError: string | undefined;
     let outputBytes = 0;
     let outputExceeded = false;
     const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
@@ -67,8 +69,9 @@ export function run(
     child.stdin?.on("error", () => undefined);
     child.stdout?.on("data", (chunk: Buffer) => collect(chunk, "stdout"));
     child.stderr?.on("data", (chunk: Buffer) => collect(chunk, "stderr"));
-    child.on("error", (error) => {
+    child.on("error", (error: NodeJS.ErrnoException) => {
       stderr += error.message;
+      if (child.pid === undefined) spawnError = error.code;
     });
     const finish = (code: number | null) => {
       if (finished) return;
@@ -82,7 +85,8 @@ export function run(
         const limitMib = Math.round(maxOutputBytes / (1024 * 1024)) || 1;
         stderr = `Command output exceeded the ${limitMib} MiB limit.${stderr ? `\n${stderr}` : ""}`;
       }
-      resolve({ code: outputExceeded ? null : code, stdout, stderr, timedOut });
+      // Node can pass a negative errno to close when the executable never started.
+      resolve({ code: outputExceeded || spawnError ? null : code, stdout, stderr, timedOut, ...(spawnError ? { spawnError } : {}) });
     };
     // "close" waits for every process holding the pipes, so a helper the command left running would
     // keep the caller waiting until it ends too.

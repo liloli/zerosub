@@ -48,6 +48,8 @@ export interface LimitHit {
    * window, which leaves the account usable for other models. Null for a limit of the whole account.
    */
   scope?: string | null;
+  /** A throttle or policy refusal gives no basis for retrying the same work on another login. */
+  retryOnly?: boolean;
 }
 
 /** A finished turn, as Paseo reports it. */

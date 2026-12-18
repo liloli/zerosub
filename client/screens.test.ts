@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AccountView, StateView } from "../shared/model";
+import { FAMILIES, FAMILY_LABEL, type AccountView, type StateView } from "../shared/model";
 import { DEFAULT_CONTINUE_PROMPT, preferences, type Preferences } from "../shared/preferences";
 import { setCodexFastUntil } from "../shared/rpc";
 import { accountMenu, type MenuEntry } from "./account-menu";
@@ -314,6 +314,24 @@ describe("the accounts screen", () => {
     expect(intro(setUp({ autoSwitch: false }).surface())).toContain("turn on automatic switching below.");
   });
 
+  it.each(FAMILIES)("keeps the %s add button after removing its last account", (family) => {
+    const accounts = [account("last", { family })];
+    const { surface } = setUp({ accounts });
+    const section = () => find(surface(), (element) =>
+      typeof element.type === "function" && element.type.name === "FamilySection" && element.props.family === family);
+    expect(section().props.accounts).toEqual(accounts);
+    accounts.pop();
+    const empty = section();
+    expect(empty.props.accounts).toEqual([]);
+    const tree = mount(empty.type as (props: unknown) => ReactNode, empty.props)();
+    const add = find(tree, (element) => element.props.accessibilityLabel === `Add ${FAMILY_LABEL[family]} account`);
+    (add.props.onPress as () => void)();
+    const modal = find(surface(), (element) =>
+      family === "pi" ? typeof element.type === "function" && element.type.name === "AddPiAccountModal"
+        : element.type === "AddAccountModal");
+    if (family !== "pi") expect(modal.props.family).toBe(family);
+  });
+
   it("says above Pi's accounts what a proxy on them reaches, and only there", () => {
     const sections = (tree: Element) => {
       const found: Element[] = [];
@@ -340,6 +358,9 @@ describe("the accounts screen", () => {
       ["claude", false],
       ["codex", false],
       ["pi", true],
+      ["grok", false],
+      ["cursor", false],
+      ["antigravity", false],
     ]);
     // The notes are upstream's own (client/pi-accounts.tsx), with its note about proxies among them.
     const notes = find(withPi[2]!.tree, (element) => typeof element.type === "function" && element.type.name === "PiSectionNotes");
@@ -347,8 +368,6 @@ describe("the accounts screen", () => {
     const text = textOf(mount(note.type as (props: unknown) => ReactNode, note.props)());
     expect(text).toContain("Agents already running keep the network they started with");
     expect(text).toContain("It's also written as httpProxy in Pi's settings");
-    // Without a Pi account there's no Pi section at all.
-    expect(sections(setUp().surface()).map((section) => section.family)).toEqual(["claude", "codex"]);
   });
 
   describe("proxy box", () => {

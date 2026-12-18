@@ -2,7 +2,6 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { shownFamilies } from "../shared/model";
 import type { FamilyAdapter } from "./adapter";
 import { cursorBinary } from "./binaries";
 import { CURSOR_UNSUPPORTED, CursorAdapter, CursorLogin, parseCursorStatus, readCursorLogin } from "./cursor";
@@ -424,11 +423,6 @@ async function cursorService(accounts: StoredAccount[], cursor?: FamilyAdapter):
 }
 
 describe("Cursor is optional", () => {
-  it("shows on the Accounts screen only once its CLI login is registered or an account of it was added", () => {
-    expect(shownFamilies([])).toEqual(["claude", "codex"]);
-    expect(shownFamilies([{ family: "cursor" }])).toEqual(["claude", "codex", "cursor"]);
-  });
-
   it("isn't missed where it isn't there, until a Cursor account was added", async () => {
     const notInstalled = expect.arrayContaining([expect.stringContaining("Cursor isn't installed")]);
     for (const cursor of [missingCursor(), undefined]) {

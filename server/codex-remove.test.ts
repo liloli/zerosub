@@ -162,26 +162,14 @@ it("keeps the managed login and its limits when the removed CLI login returns on
   expect(state.sessions.new?.accountId).toBe("work");
 });
 
-it.each([original.identity, null])("keeps an unbound archive tied to the removed login (%s)", async (oldIdentity) => {
-  const { service, store, paseo, agent, signIn, open, append, managedHome } = await setup();
-  await store.update((draft) => {
-    delete draft.bindings.old;
-    draft.accounts.find((account) => account.id === "codex-main")!.identity = oldIdentity;
-  });
+it("routes an old conversation of unknown ownership without pinning it to the removed CLI login", async () => {
+  const { service, store, paseo, agent, open, managedHome } = await setup();
+  await store.update((draft) => { delete draft.bindings.old; });
   agent.archivedAt = null;
-  await expect(service.remove(paseo, "codex-main")).rejects.toThrow("Archive it");
-  agent.archivedAt = at;
   await service.remove(paseo, "codex-main");
-
-  const next = oldIdentity === null ? original : { ...original, identity: "chatgpt|other|other@example.com", email: "other@example.com" };
-  signIn(next);
-  await service["ensureFamily"]("codex");
-  await expect(open(service, "old", "resume", "history")).resolves.toBeUndefined();
-  await expect(open(service, "old", "resume")).resolves.toMatchObject({ env: { CODEX_HOME: statePath() } });
-  expect(append).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ detail: expect.stringContaining("original account") }) }));
-  expect((await store.read()).bindings.old).toMatchObject({ accountId: "codex-main", removedCliIdentity: { identity: oldIdentity } });
-  expect((await store.read()).sessions.old).toBeUndefined();
-  await expect(open(service, "new", "create")).resolves.toMatchObject({ env: { CODEX_HOME: managedHome } });
+  expect((await store.read()).bindings.old).toBeUndefined();
+  await expect(open(service, "old", "resume")).resolves.toMatchObject({ env: { CODEX_HOME: managedHome } });
+  expect((await store.read()).sessions.old?.accountId).toBe("work");
 });
 
 it("refuses a live session, a closed unarchived conversation, and a signed-in CLI login", async () => {

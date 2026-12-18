@@ -1,4 +1,6 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -252,4 +254,59 @@ describe("NotebookLM usage", () => {
     expect(StateViewSchema.parse(state).notebooklm?.accounts.map((account) => account.profile)).toEqual(["default", "study-a", "study-b"]);
     await service.stop();
   });
+});
+
+it("logs in and registers a second local profile, then disables, enables and unregisters it", async () => {
+  const home = join(directory, "nlm");
+  const paseo = join(directory, "paseo");
+  const executable = join(home, "venv", "bin", "notebooklm");
+  const scriptDir = join(directory, ".agents", "skills", "notebooklm", "scripts");
+  const local = join(home, "profiles", "personal");
+  await Promise.all([mkdir(join(home, "venv", "bin"), { recursive: true }), mkdir(scriptDir, { recursive: true }), mkdir(local, { recursive: true })]);
+  await writeFile(join(local, "storage_state.json"), "{}");
+  await writeFile(executable, `#!/bin/sh
+set -eu
+test "$1" = --profile
+test "$3" = login
+mkdir -p "$NOTEBOOKLM_HOME/profiles/$2"
+printf '{}' > "$NOTEBOOKLM_HOME/profiles/$2/storage_state.json"
+`, { mode: 0o700 });
+  await writeFile(join(scriptDir, "notebooklm_cli.py"), `
+import json, os
+print(json.dumps(dict(ok=True, status="ready", windows={
+  "five_hour": {"remaining_percent": 90 if os.environ["NOTEBOOKLM_PROFILE"] == "work" else 50},
+  "weekly": {"remaining_percent": 80},
+})))
+`);
+  const cmd = (...args: string[]) => promisify(execFile)("scripts/notebooklm", args, {
+    env: { ...process.env, HOME: directory, PASEO_HOME: paseo, NOTEBOOKLM_HOME: home },
+  });
+  await cmd("register", "personal");
+  await cmd("login", "work");
+  vi.stubEnv("PASEO_HOME", paseo);
+  const runner = vi.fn(async (_command, _args, options) => {
+    const data = okPayload();
+    data.windows.five_hour.remaining_percent = profileOf(options) === "work" ? 90 : 50;
+    return okRun(JSON.stringify(data));
+  }) as typeof run;
+  try {
+    const monitor = new NotebookLMMonitor(runner, () => now, cachePath);
+    await monitor.start();
+    expect(monitor.view().accounts.map(({ profile, windows }) => [profile, windows[0]?.usedPercent])).toEqual([["personal", 50], ["work", 10]]);
+    expect(JSON.parse((await cmd("pick")).stdout).chosen).toBe("work");
+    await cmd("disable", "work");
+    await expect(cmd("--profile", "work", "auth", "usage")).rejects.toHaveProperty("code", 2);
+    expect(JSON.parse((await cmd("pick")).stdout).chosen).toBe("personal");
+    await cmd("enable", "work");
+    expect(JSON.parse((await cmd("pick")).stdout).chosen).toBe("work");
+    await expect(cmd("remove", "work")).rejects.toHaveProperty("code", 2);
+    await cmd("remove", "work", "--yes");
+    expect(JSON.parse((await cmd("pick")).stdout).chosen).toBe("personal");
+    const restarted = new NotebookLMMonitor(runner, () => now, cachePath);
+    await restarted.start();
+    expect(restarted.view().accounts.map(({ profile }) => profile)).toEqual(["personal"]);
+    await expect(readFile(join(home, "profiles", "work", "storage_state.json"), "utf8")).resolves.toBe("{}");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

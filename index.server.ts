@@ -1,5 +1,5 @@
 import { ModelUsageMonitor } from "./server/model-usage";
-import { NotebookLMMonitor } from "./server/notebooklm";
+import { NotebookLMMonitor, changeNotebookLM } from "./server/notebooklm";
 import { OpenCodeGoMonitor } from "./server/opencode-go";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
 import { AntigravityAdapter, AntigravityMonitor } from "./server/antigravity";
@@ -17,6 +17,7 @@ import {
   cancelLogin,
   clearAccountLimit,
   getState,
+  manageNotebookLM,
   redeemReset,
   removeAccount,
   renameAccount,
@@ -43,6 +44,7 @@ import {
 } from "./shared/rpc";
 
 export default function contribute(server: PluginServerContext) {
+  const notebooklm = new NotebookLMMonitor();
   const service = new Service(
     { claude: new ClaudeAdapter(), codex: new CodexAdapter(), pi: new PiAdapter(), grok: new GrokAdapter(), cursor: new CursorAdapter(), antigravity: new AntigravityAdapter() },
     undefined,
@@ -53,7 +55,7 @@ export default function contribute(server: PluginServerContext) {
     new AntigravityMonitor(),
     new OpenCodeGoMonitor(),
     new ModelUsageMonitor(),
-    new NotebookLMMonitor(),
+    notebooklm,
   );
 
   const settings = server.registerSettings(preferences);
@@ -143,11 +145,16 @@ export default function contribute(server: PluginServerContext) {
     await service.rename(accountId, label);
     return { ok: true as const };
   });
-  server.handle(removeAccount, async ({ accountId, signOut }, { paseo }) => {
-    const { affected, moves } = await service.remove(paseo, accountId, signOut === true);
+  server.handle(removeAccount, async ({ accountId, signOut, confirmHistoryLoss }, { paseo }) => {
+    const { affected, moves } = await service.remove(paseo, accountId, signOut === true, confirmHistoryLoss === true);
     return { ok: true as const, movedAgents: affected, moves };
   });
   server.handle(setNextAgentAccount, ({ accountId, enabled }) => service.setNextAgent(accountId, enabled));
+  server.handle(manageNotebookLM, async ({ profile, action }) => {
+    await changeNotebookLM(profile, action);
+    await notebooklm.reloadAccounts();
+    return { ok: true as const };
+  });
   server.handle(setDefaultAccount, ({ accountId }, { paseo }) => service.setDefault(paseo, accountId));
   server.handle(clearAccountLimit, async ({ accountId }) => {
     await service.clearLimit(accountId);

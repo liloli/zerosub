@@ -30,7 +30,7 @@ export function cardActions(
   // Only an added Claude account's can be shared, and an older server doesn't say.
   if (typeof account.sessionsShared === "boolean") keys.push("sessions");
   keys.push("rename");
-  if (account.kind !== "main" || account.family === "codex") keys.push("remove");
+  if (account.kind !== "main" || ["codex", "claude", "antigravity"].includes(account.family)) keys.push("remove");
   return keys;
 }
 
@@ -67,13 +67,28 @@ export function offersSignOut(account: Pick<AccountView, "family" | "auth" | "ex
 
 /** What the Remove dialog says, and its button's tooltip; `signOut`, when it's asked to sign the account out too. */
 export function removeText(
-  account: Pick<AccountView, "family" | "auth" | "home" | "externalHome" | "launcher" | "azure" | "bedrock"> & Partial<Pick<AccountView, "kind">>,
+  account: Pick<AccountView, "family" | "auth" | "home" | "externalHome" | "launcher" | "azure" | "bedrock"> & Partial<Pick<AccountView, "kind" | "email">>,
   signOut = false,
 ): { body: string; tooltip: string } {
   if (account.kind === "main" && account.family === "codex") {
     return {
       body: "Remove this CLI login from ZeroSub after signing it out with codex logout. Its files and archived conversations stay. Sign in to the original account to resume a conversation, or start a new agent on another account.",
       tooltip: "Remove the CLI login from ZeroSub",
+    };
+  }
+  if (account.kind === "main" && account.family === "claude") {
+    return {
+      body: "Run claude auth logout in a terminal and close sessions using this account, then remove the login from ZeroSub. Archived conversations stay. Sign in to the original account to resume, or use the Paseo account button to move a conversation to another Claude account.",
+      tooltip: "Remove the Claude CLI login from ZeroSub",
+    };
+  }
+  if (account.kind === "main" && account.family === "antigravity") {
+    return {
+      body: "Run agy logout in the original login environment, or run /logout in agy. For a desktop login, ZeroSub must verify sign-out in the system keyring. The account stays registered if the keyring cannot be checked. Archived conversations stay. " +
+        (account.email
+          ? "Sign in to the original account to resume its conversations."
+          : "The original account could not be identified. After removal, its conversations can only be viewed in history."),
+      tooltip: "Remove the Antigravity CLI login from ZeroSub",
     };
   }
   const moves = conversationsMove(account.family);

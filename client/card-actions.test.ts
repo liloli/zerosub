@@ -24,9 +24,23 @@ describe("an account card's buttons", () => {
   it("offers Remove on a Codex CLI login and describes keeping its archived conversations", () => {
     const main = { ...claude, family: "codex", kind: "main", status: "signed_out" } as const;
     expect(cardActions(main)).toContain("remove");
-    expect(cardActions({ ...main, family: "claude" })).not.toContain("remove");
+    expect(cardActions({ ...main, family: "grok" })).not.toContain("remove");
     expect(removeText({ ...main, home: null, launcher: null, externalHome: false }).body).toContain("archived conversations stay");
   });
+  it.each([["claude", "claude auth logout"], ["antigravity", "system keyring"]] as const)("offers Remove with sign-out instructions on the %s CLI login", (family, instructions) => {
+    const main = { ...claude, family, kind: "main", home: null, launcher: null, externalHome: false } as const;
+    expect(cardActions(main)).toContain("remove");
+    expect(removeText(main).body).toContain(instructions);
+  });
+  it("describes resuming Antigravity history according to whether the account was identified", () => {
+    const main = { ...claude, family: "antigravity", kind: "main", home: null, launcher: null, externalHome: false } as const;
+    const identified = { ...main, email: "original@example.com" };
+    const unknown = { ...main, email: null };
+    expect(removeText(identified).body).toContain("Sign in to the original account to resume");
+    expect(removeText(identified).body).not.toContain("can only be viewed in history");
+    expect(removeText(unknown).body).toContain("can only be viewed in history");
+  });
+
   it("only offers Mark as available when the quota ceiling allows it", () => {
     expect(cardActions({ ...claude, status: "limited" })).toContain("clear");
     expect(cardActions({ ...claude, status: "limited", ceilingHit: true })).not.toContain("clear");
