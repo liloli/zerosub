@@ -159,7 +159,9 @@ function AccountRow({
             <Text style={text.small}>Not loaded yet</Text>
           ) : null}
           {account.isDefault ? <Text accessibilityLabel="Default">🟢</Text> : null}
-          {account.family === "claude" && !resets ? <TicketIcon theme={theme} hint="Reset credits unknown" /> : null}
+          {account.family === "claude" && !signedOut && !resets && account.usage?.checkResetsInClaude ? (
+            <Text style={text.small}>Check resets in Claude</Text>
+          ) : null}
           {ticketHints.map((hint, index) => (
             <TicketIcon key={index} theme={theme} hint={hint} />
           ))}

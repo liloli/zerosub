@@ -754,4 +754,79 @@ describe("explorer quota panel", () => {
       expect(views.filter((style) => style.backgroundColor === THEME.colors.surface1)).toHaveLength(0);
     });
   });
+
+  describe("Claude reset tickets", () => {
+    const labels = (node: unknown): string[] => {
+      if (Array.isArray(node)) return node.flatMap(labels);
+      if (!node || typeof node !== "object" || !("props" in node)) return [];
+      const element = node as { type?: unknown; props: Record<string, unknown> };
+      if (typeof element.type === "function") {
+        return labels((element.type as (props: Record<string, unknown>) => unknown)(element.props));
+      }
+      const own = element.props.accessibilityLabel;
+      return [...(typeof own === "string" ? [own] : []), ...labels(element.props.children)];
+    };
+
+    const renderClaude = async (status: "ready" | "signed_out", usage: Record<string, unknown> | null) => {
+      const state = StateViewSchema.parse({
+        accounts: [{
+          id: "claude-work", family: "claude", label: "work-claude", kind: "managed", email: null, plan: "max",
+          organization: null, status, isDefault: false, limitedUntil: null, agentCount: 0, home: null,
+          usage: usage && { fetchedAt: "2026-11-01T11:58:00Z", windows: [], error: null, cached: false, ...usage },
+        }],
+        agents: [], logins: [], providers: { claude: "claude" }, canReopen: true, browserSignIn: true,
+        showComposerPill: false, warnings: [],
+      });
+      const { QuotaPanel } = await import("./quota-panel");
+      const { createZeroSubStore } = await import("./store");
+      const store = createZeroSubStore({
+        rpc: vi.fn().mockResolvedValue(state),
+        paseo: { agents: { list: async () => ({ subscription: { subscribe: () => undefined } }) } },
+      } as unknown as PluginClientContext);
+      await store.refresh();
+      const element = createElement(QuotaPanel, {
+        context: "workspace", workspaceId: "ws-1", theme: THEME, host: { id: "local", label: "Local" },
+        layout: { compact: true, platform: "web" }, store,
+      });
+      const result = { text: renderText(element), labels: labels(element) };
+      store.stop();
+      return result;
+    };
+
+    const expectNoTicket = (result: { text: string; labels: string[] }) => {
+      expect(result.text).toContain("work-claude");
+      expect(result.text).not.toContain("\u{1F39F}");
+      expect(result.labels).not.toContain("Reset credits unknown");
+    };
+
+    it("shows no ticket or notice for a confirmed zero", async () => {
+      const result = await renderClaude("ready", { resets: null, fableResets: 0, checkResetsInClaude: false });
+      expectNoTicket(result);
+      expect(result.text).not.toContain("Check resets in Claude");
+    });
+
+    it("shows no ticket when signed out or usage is not loaded", async () => {
+      const signedOut = await renderClaude("signed_out", { resets: null, checkResetsInClaude: true });
+      expectNoTicket(signedOut);
+      expect(signedOut.text).not.toContain("Check resets in Claude");
+      expectNoTicket(await renderClaude("ready", null));
+    });
+
+    it("keeps a ticket with its hint for each real grant", async () => {
+      const result = await renderClaude("ready", {
+        resets: {
+          available: 1, usableNow: true, blockedReason: null, expiresAt: null, refills: [], label: null,
+          grants: [{ label: "Full reset", available: 1, expiresAt: null }],
+        },
+      });
+      expect(result.text).toContain("\u{1F39F}");
+      expect(result.labels).toContain("Full reset \u00d71 \u00b7 Expiration unknown");
+    });
+
+    it("shows a plain notice instead of a ticket when Claude must be checked", async () => {
+      const result = await renderClaude("ready", { resets: null, checkResetsInClaude: true });
+      expectNoTicket(result);
+      expect(result.text).toContain("Check resets in Claude");
+    });
+  });
 });
