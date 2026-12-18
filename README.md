@@ -1,5 +1,24 @@
 # ZeroSub
 
+## Fork Highlights
+
+This fork branch builds on upstream ZeroSub v1.40.0 and adds:
+
+- **Antigravity quota monitor and isolated sign-out.** Read-only 5-hour and weekly quotas with reset times, grouped as `agy` reports them. Removing an added account never signs out the host login.
+- **CLI login removal and recovery.** After you sign out of the Claude, Codex or Antigravity CLI, remove its account from ZeroSub. Its old conversations don't fall back to another login.
+- **NotebookLM accounts.** Separate sign-ins with per-account quota and quota-aware account picking. Requires an external NotebookLM helper.
+- **OpenCode Go quota card.** 5-hour, weekly and monthly usage with reset times, for a single account.
+- **Orchestration-safe routing.** Role-tagged and continued agents are held back from automatic moves to another provider (`control` agents excepted).
+
+Install this branch instead of the upstream package:
+
+```bash
+# Use this repository's clone URL and the name of the branch you are reading.
+paseo plugin install <clone-url> --ref <branch>
+```
+
+See [FORK.md](FORK.md) for behavior limits, setup, API fields and how to return to upstream. The rest of this README is upstream documentation, with two fork notes under [Plugin contracts](#plugin-contracts).
+
 Use several Claude, ChatGPT (Codex), Grok and Cursor subscriptions side by side in [Paseo](https://paseo.sh), without logging in and out of the CLI, and run Paseo's Pi agents on several Anthropic API keys, each with its own proxy.
 
 ![ZeroSub accounts dashboard showing Claude and ChatGPT (Codex) accounts, usage bars, and Automatic switching toggles](https://raw.githubusercontent.com/kapybara-org/zerosub/main/images/dashboard.png)
