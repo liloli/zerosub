@@ -5,9 +5,15 @@ import { rememberProviderEnvs } from "./provider-env";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
+export const ANTIGRAVITY_GATEWAY_ENV = [
+  "AGY_LLM_GATEWAY_URL", "AGY_LLM_GATEWAY_API_KEY", "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+  "AGY_LLM_GATEWAY_MODELS", "AGY_LLM_GATEWAY_HEADERS",
+] as const;
+
 export const ANTIGRAVITY_AUTH_ENV = [
   "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
-  "AGY_ADC_AUTH", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION",
+  "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION",
+  ...ANTIGRAVITY_GATEWAY_ENV,
 ] as const;
 
 /**
@@ -64,35 +70,19 @@ const OWN_AUTH_KEYS: Record<Family, readonly string[]> = {
  */
 const BUILT_IN: readonly Family[] = ["claude", "codex", "pi", "antigravity"];
 
-function hasOwnAntigravityCommand(entry: Record<string, unknown> | undefined): boolean {
-  const command = entry?.command;
-  if (command === undefined) return false;
-  if (!Array.isArray(command) || typeof command[0] !== "string" || !command.every((arg) => typeof arg === "string")) return true;
-  return !/^agy(?:-\d[\w.]*)?(?:\.exe)?$/i.test(basename(command[0])) ||
-    !command.includes("acp") ||
-    command.some((arg) => typeof arg === "string" && /^--(?:gemini[-_]dir|app[-_]data[-_]dir|cli_dir_name|cloud_code_endpoint|use_stubby_auth)(?:=|$)/.test(arg));
-}
-
-const isFamily = (id: unknown): id is Family => typeof id === "string" && (FAMILIES as readonly string[]).includes(id);
-
-export function bringsOwnAuth(family: Family, env: Record<string, unknown> | undefined): boolean {
-  if (!env) return false;
-  return OWN_AUTH_KEYS[family].some((key) => typeof env[key] === "string" && env[key] !== "");
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-}
-
 /**
- * Agents Paseo runs only as custom ACP providers, by the binary a provider entry runs (its base name)
- * and the arguments that make it the agent:
+ * Agents Paseo runs as custom ACP providers (and custom ACP profiles for built-in providers such as
+ * Antigravity), by the binary a provider entry runs (its base name) and the arguments that make it
+ * the agent:
  * - Grok Build: `grok` or `grok-<version>`, with `agent` then `stdio` (options between), as in Paseo's
  *   catalog entry `["grok", "agent", "stdio"]`. Not one that joins a shared leader (`--leader`): the
  *   leader's sessions run on whichever login started it.
  * - Cursor: `cursor-agent` (never the generic `agent` alias; Linux only, so no `.exe` or `.cmd`), with
  *   `acp`, as in Paseo's catalog entry `["cursor-agent", "acp"]`. Not one given its own API key or
  *   endpoint (`--api-key`, `-e`/`--endpoint`).
+ * - Antigravity: `agy` or `agy-<version>`, with `acp`, as in `["agy", "acp", ...]`. Not one given its
+ *   own directories or endpoint (`--gemini-dir`, `--gemini_dir`, `--app-data-dir`, `--app_data_dir`,
+ *   `--cli_dir_name`, `--cloud_code_endpoint`, `--use_stubby_auth`).
  */
 const ACP_COMMANDS: Partial<Record<Family, { binary: RegExp; args(args: readonly string[]): boolean }>> = {
   grok: {
@@ -106,7 +96,38 @@ const ACP_COMMANDS: Partial<Record<Family, { binary: RegExp; args(args: readonly
     binary: /^cursor-agent$/,
     args: (args) => args.includes("acp") && !args.some((arg) => /^(?:--api-key|-e|--endpoint)(?:=|$)/.test(arg)),
   },
+  antigravity: {
+    binary: /^agy(?:-\d[\w.]*)?(?:\.exe)?$/i,
+    args: (args) =>
+      args.includes("acp") &&
+      !args.some((arg) => /^--(?:gemini[-_]dir|app[-_]data[-_]dir|cli_dir_name|cloud_code_endpoint|use_stubby_auth)(?:=|$)/.test(arg)),
+  },
 };
+
+function matchesAcpCommand(family: Family, command: unknown): string | null {
+  const spec = ACP_COMMANDS[family];
+  if (!spec || !Array.isArray(command) || command.length === 0 || !command.every((part) => typeof part === "string")) return null;
+  const [binary, ...args] = command as string[];
+  if (!binary || !spec.binary.test(basename(binary)) || !spec.args(args)) return null;
+  return binary;
+}
+
+function hasOwnAntigravityCommand(entry: Record<string, unknown> | undefined): boolean {
+  const command = entry?.command;
+  if (command === undefined) return false;
+  return matchesAcpCommand("antigravity", command) === null;
+}
+
+const isFamily = (id: unknown): id is Family => typeof id === "string" && (FAMILIES as readonly string[]).includes(id);
+
+export function bringsOwnAuth(family: Family, env: Record<string, unknown> | undefined): boolean {
+  if (!env) return false;
+  return OWN_AUTH_KEYS[family].some((key) => typeof env[key] === "string" && env[key] !== "");
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
 
 /** The families matched by command (see `ACP_COMMANDS`), in the order they're tried. */
 const ACP_FAMILIES = Object.keys(ACP_COMMANDS) as Family[];
@@ -117,13 +138,8 @@ const ACP_FAMILIES = Object.keys(ACP_COMMANDS) as Family[];
  * anything else.
  */
 export function acpCommand(family: Family, entry: Record<string, unknown> | undefined): string | null {
-  const spec = ACP_COMMANDS[family];
-  if (!spec || !entry || entry.extends !== "acp" || entry.enabled === false) return null;
-  const command = entry.command;
-  if (!Array.isArray(command) || command.length === 0 || !command.every((part) => typeof part === "string")) return null;
-  const [binary, ...args] = command as string[];
-  if (!binary || !spec.binary.test(basename(binary)) || !spec.args(args)) return null;
-  return binary;
+  if (!entry || entry.extends !== "acp" || entry.enabled === false) return null;
+  return matchesAcpCommand(family, entry.command);
 }
 
 /** The Grok binary a provider entry runs (see `ACP_COMMANDS`), or null. */
@@ -132,9 +148,22 @@ export function grokCommand(entry: Record<string, unknown> | undefined): string 
 }
 
 /**
- * Maps Paseo provider IDs to the family they run on: the built-in `claude`, `codex` and `pi`
- * providers, custom profiles that extend them without their own credentials, and custom ACP providers
- * that run Grok Build or Cursor's agent (see `ACP_COMMANDS`) without their own credentials.
+ * Whether a provider entry starts its CLI inside a sandbox, through the `sandbox-run` wrapper that
+ * the Workspace Sandbox plugin writes into its `<provider>-sandbox` profiles. Account homes are host
+ * folders the sandbox doesn't have, so pointing such a session at one signs it out.
+ */
+function runsInSandbox(entry: Record<string, unknown> | undefined): boolean {
+  const command = entry?.command;
+  if (!Array.isArray(command)) return false;
+  const [binary] = command as unknown[];
+  return typeof binary === "string" && basename(binary) === "sandbox-run";
+}
+
+/**
+ * Maps Paseo provider IDs to the family they run on: the built-in `claude`, `codex`, `pi` and
+ * `antigravity` providers, custom profiles that extend them without their own credentials and don't
+ * run in a sandbox (see `runsInSandbox`), and custom ACP providers that run Grok Build, Cursor's agent
+ * or Antigravity (see `ACP_COMMANDS`) without their own credentials.
  */
 export function familiesFromConfig(providers: Record<string, unknown> | undefined): Record<string, Family> {
   const result: Record<string, Family> = {};
@@ -149,7 +178,7 @@ export function familiesFromConfig(providers: Record<string, unknown> | undefine
     const entry = asRecord(value);
     const base = entry?.extends;
     if (!isFamily(base)) continue;
-    if (bringsOwnAuth(base, asRecord(entry?.env))) continue;
+    if (bringsOwnAuth(base, asRecord(entry?.env)) || runsInSandbox(entry)) continue;
     if (base === "antigravity" && (!(base in result) || entry?.enabled === false || hasOwnAntigravityCommand(entry))) continue;
     result[id] = base;
   }

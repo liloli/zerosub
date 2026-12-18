@@ -50,6 +50,11 @@ export const StoredAccountSchema = z.object({
    */
   modelLimits: z.record(z.string(), z.object({ until: z.string(), at: z.string(), source: z.enum(["turn", "reading"]) })).default({}),
   quotaCeilings: z.record(z.string(), z.number().int().min(1).max(99)).optional(),
+  /**
+   * The user's order for this account among its family's: when routing picks an account by itself, one
+   * with room and a lower number goes first, whatever the others have left. Unnumbered accounts come after.
+   */
+  priority: z.number().int().min(1).max(9).optional(),
   /** Last UTC calendar day on which ZeroSub may enable Fast on this ChatGPT login. */
   codexFastUntil: z.iso.date().optional(),
   createdAt: z.string(),
@@ -75,7 +80,7 @@ export const BindingSchema = z.object({
    */
   source: z.enum(["user", "auto", "balance", "thread"]),
   at: z.string(),
-  selectionReason: z.enum(["weekly_reset", "headroom"]).optional(),
+  selectionReason: z.enum(["weekly_reset", "weekly_room", "headroom"]).optional(),
   /**
    * ZeroSub bound the agent to a paid stand-in by itself (a fork while every subscription was out, or
    * kept there when the default changed), so it isn't the agent's own route: routing lets go of it once
@@ -291,7 +296,7 @@ export const StoredStateSchema = RegistryStateSchema.transform(({ accounts, note
 }));
 export type StoredState = Omit<z.infer<typeof StoredStateSchema>, "notebooklmAccounts"> & { notebooklmAccounts?: NotebookLMRegistryAccount[] };
 
-export type RoutingState<A extends RoutingAccount> = Pick<StoredState, "bindings" | "sessions" | "defaults" | "nextAgent"> & { accounts: readonly A[] };
+export type RoutingState<A extends RoutingAccount> = Pick<StoredState, "bindings" | "sessions" | "defaults" | "nextAgent"> & { accounts: readonly A[]; removedCliLogins?: StoredState["removedCliLogins"] };
 
 export const MAIN_ACCOUNT_ID: Record<Family, string> = { claude: "claude-main", codex: "codex-main", pi: "pi-main", grok: "grok-main", cursor: "cursor-main", antigravity: "antigravity-main" };
 
@@ -544,8 +549,15 @@ export function accountsOf<A extends RoutingAccount>(state: Pick<RoutingState<A>
 /** The explicit default, else the CLI's own login, else the first account. */
 export function defaultAccount<A extends RoutingAccount>(state: RoutingState<A>, family: AccountFamily): A | undefined {
   const chosen = family === "notebooklm" ? undefined : findAccount(state, state.defaults[family]);
-  if (chosen && chosen.family === family) return chosen;
+  if (chosen && chosen.family === family &&
+      !(family === "antigravity" && chosen.kind === "main" && !chosen.signedIn)) return chosen;
   const accounts = accountsOf(state, family);
+  if (family === "antigravity") {
+    // A gateway is billed per use: the default only when chosen, or when there's no Google account.
+    const subscriptions = accounts.filter((account) => account.auth !== "api");
+    const ready = subscriptions.filter((account) => account.signedIn && !account.disabled);
+    return ready.find((account) => account.kind === "main") ?? ready[0] ?? subscriptions[0] ?? accounts[0];
+  }
   return accounts.find((account) => account.kind === "main") ?? accounts[0];
 }
 

@@ -55,8 +55,8 @@ async function setup() {
         entries: !agent.archivedAt || filter?.includeArchived ? [{ agent }] : [],
         pageInfo: { hasMore: false },
       }),
-      ref: () => ({
-        refresh: async () => null,
+      ref: (id: string) => ({
+        refresh: async () => id === agent.id ? { agent } : null,
         timeline: { append },
       }),
     },

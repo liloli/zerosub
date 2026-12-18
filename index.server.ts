@@ -23,6 +23,7 @@ import {
   renameAccount,
   setCodexFastUntil,
   setQuotaCeiling,
+  setAccountPriority,
   setAgentAccount,
   moveBeforeLimit,
   setDefaultAccount,
@@ -135,6 +136,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(cancelLogin, ({ loginId }) => service.cancelLogin(loginId));
   server.handle(setQuotaCeiling, async ({ accountId, windowId, percent }) => {
     await service.setQuotaCeiling(accountId, windowId, percent);
+    return { ok: true as const };
+  });
+  server.handle(setAccountPriority, async ({ accountId, priority }) => {
+    await service.setPriority(accountId, priority);
     return { ok: true as const };
   });
   server.handle(setCodexFastUntil, async ({ accountId, until }, { paseo }) => {
