@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "../shared/model";
-import { cardActions, inOrder, claudeCardDetails, offersSignOut, removeText, splitCardActions } from "./card-actions";
+import { cardActions, inOrder, claudeCardDetails, offersReauth, offersSignOut, removeText, splitCardActions } from "./card-actions";
 
 type CardAccount = Parameters<typeof cardActions>[0];
 
@@ -66,6 +66,35 @@ describe("an account card's buttons", () => {
     const waiting = new Date(Date.now() + 60_000).toISOString();
     expect(cardActions({ ...claude, status: "signed_out", nextAgentUntil: waiting })).toContain("next");
     expect(cardActions({ ...claude, disabled: true, nextAgentUntil: waiting })).toContain("next");
+  });
+});
+
+describe("Antigravity sign-in again", () => {
+  const usage = { fetchedAt: "2026-01-01T00:00:00Z", windows: [], error: "Could not read usage.", cached: false, resets: null, credits: null };
+  const managed = { ...claude, family: "antigravity" as const, usage };
+  const main = { ...managed, kind: "main" as const, usage: null };
+  const monitor = { status: "error" as const, refreshing: false, groups: [], lastSuccessAt: null, lastAttemptAt: null, error: usage.error };
+
+  it("uses the monitor error for the CLI login, unless the CLI is unavailable", () => {
+    expect(offersReauth(main, monitor)).toBe(true);
+    expect(offersReauth(main, { ...monitor, status: "stale" })).toBe(true);
+    expect(offersReauth(main, { ...monitor, status: "unavailable" })).toBe(false);
+    expect(offersReauth(main, { ...monitor, error: "" })).toBe(false);
+    expect(offersReauth({ ...main, usage })).toBe(false);
+  });
+
+  it("uses the account error for an added login", () => {
+    expect(offersReauth(managed)).toBe(true);
+    expect(offersReauth({ ...managed, usage: { ...usage, error: null } }, monitor)).toBe(false);
+    expect(offersReauth({ ...managed, usage: null })).toBe(false);
+  });
+
+  it("does not offer reauth to other families, API keys, signed-out or disabled accounts", () => {
+    expect(offersReauth({ ...managed, family: "codex" })).toBe(false);
+    expect(offersReauth({ ...managed, auth: "api" })).toBe(false);
+    expect(offersReauth({ ...managed, status: "signed_out" })).toBe(false);
+    expect(offersReauth({ ...managed, disabled: true })).toBe(false);
+    expect(offersReauth({ ...managed, status: "disabled" })).toBe(false);
   });
 });
 

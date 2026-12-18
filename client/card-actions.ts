@@ -1,4 +1,4 @@
-import { FAMILY_LABEL, type AccountView } from "../shared/model";
+import { FAMILY_LABEL, type AccountView, type AntigravityView } from "../shared/model";
 import { egressText, isDisabled } from "../shared/format";
 
 export type CardActionKey = "clear" | "next" | "default" | "priority" | "toggle" | "fast" | "usage" | "api" | "azure" | "bedrock" | "proxy" | "sessions" | "rename" | "remove";
@@ -34,6 +34,16 @@ export function cardActions(
   keys.push("rename");
   if (account.kind !== "main" || ["codex", "claude", "antigravity"].includes(account.family)) keys.push("remove");
   return keys;
+}
+
+export function offersReauth(
+  account: Pick<AccountView, "family" | "kind" | "auth" | "status" | "disabled" | "usage">,
+  antigravityUsage?: AntigravityView,
+): boolean {
+  if (account.family !== "antigravity" || account.auth === "api" || account.status === "signed_out" || isDisabled(account)) return false;
+  return account.kind === "main"
+    ? Boolean(antigravityUsage?.error && antigravityUsage.status !== "unavailable")
+    : Boolean(account.usage?.error);
 }
 
 /** A family's cards as the user ordered them: numbered accounts by number, then the rest as they were. */

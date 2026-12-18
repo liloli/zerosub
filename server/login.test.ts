@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FamilyAdapter, Identity } from "./adapter";
+import { AntigravityMonitor } from "./antigravity";
 import { Service } from "./service";
 import { StateStore } from "./state";
 import { absentPi } from "./fakes.test-support";
@@ -56,6 +57,35 @@ async function login(email: string | null, existingId?: string, storedEmail = "f
   });
   return { view, state: await store.read() };
 }
+
+it("refreshes main Antigravity usage after signing back in", async () => {
+  vi.stubEnv("PASEO_HOME", root);
+  const store = new StateStore(join(root, "state.json"));
+  const result = { stderr: "", timedOut: false };
+  const readUsage = vi.fn()
+    .mockResolvedValueOnce({ ...result, code: 1, stdout: "" })
+    .mockResolvedValue({ ...result, code: 0, stdout: '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[]}]}}}' });
+  const monitor = new AntigravityMonitor(readUsage, Date.now, join(root, "antigravity-usage.json"));
+  await monitor.refresh();
+  expect(monitor.view().status).toBe("error");
+  const adapter: FamilyAdapter = {
+    ...absentPi(),
+    family: "antigravity",
+    available: async () => ({ ok: true, detail: null }),
+    identity: async () => ({ signedIn: true, email: null, plan: null, organization: null, identity: null }),
+    login: async () => ({
+      progress: { step: "starting", url: null, codeUrl: null, userCode: null, message: null },
+      onProgress: () => undefined, submitCode: async () => undefined, cancel: () => undefined,
+      finished: Promise.resolve({ ok: true, message: null }),
+    }),
+  };
+  service = new Service({ codex: absentPi(), claude: absentPi(), antigravity: adapter }, store, undefined, undefined, undefined, undefined, monitor);
+  const started = await service.startLogin("antigravity", "code", "antigravity-main");
+  await vi.waitFor(async () => {
+    expect(await service.submitCode(started.id, "")).toMatchObject({ step: "done", accountId: "antigravity-main" });
+    expect(monitor.view()).toMatchObject({ status: "ok", error: null, groups: [{ name: "Gemini Models" }] });
+  });
+});
 
 describe("Codex login with legacy account identities", () => {
   it("adds a different member in the same workspace", async () => {

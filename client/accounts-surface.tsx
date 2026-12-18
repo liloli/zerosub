@@ -31,7 +31,7 @@ import { PaceSection } from "./pace";
 import { ResetConfirm, redeemToast, resetBadge } from "./reset-confirm";
 import { describe, stoppedWaiting, useStore, VISIBLE_POLL_MS, type ZeroSubStore } from "./store";
 import { Badge, Button, Card, IconButton, RemainingBar, UsageBar, useText, type TooltipAlign } from "./ui";
-import { cardActions, inOrder, claudeCardDetails, offersSignOut, removeText, type CardActionKey } from "./card-actions";
+import { cardActions, inOrder, claudeCardDetails, offersReauth, offersSignOut, removeText, type CardActionKey } from "./card-actions";
 
 type Theme = PluginSurfaceProps["theme"];
 
@@ -851,6 +851,16 @@ function AccountCard({
             tooltipAlign="end"
             busy={busy === "toggle"}
             onPress={() => void toggle()}
+          />
+        ) : offersReauth(account, antigravityUsage) ? (
+          <Button
+            theme={theme}
+            size="small"
+            icon="LogIn"
+            label="Sign in again"
+            tooltip="Sign this account in again"
+            tooltipAlign="end"
+            onPress={onSignIn}
           />
         ) : resets && !account.ceilingHit ? (
           <Button

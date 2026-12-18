@@ -7002,6 +7002,7 @@ export class Service {
     session.view = { ...session.view, step: "done", accountId, message: null };
     void this.placeHomes().catch((error: unknown) => log("moving accounts' homes failed", error));
     if (accountId) void this.refreshUsage(accountId, true).catch(() => undefined);
+    if (session.family === "antigravity" && session.home === null) void this.antigravity?.refresh();
   }
 
   private failLogin(session: LoginSession, message: string): void {
