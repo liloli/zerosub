@@ -198,7 +198,7 @@ describe("explorer quota panel", () => {
       ] },
     });
     const agyManaged = AccountViewSchema.parse({
-      ...agyMain, id: "antigravity-isolated", kind: "managed", label: "Isolated AGY",
+      ...agyMain, id: "antigravity-isolated", kind: "managed", label: "Isolated AGY", isDefault: false,
       usage: { ...agyMain.usage, windows: [
         { id: "agy-isolated-weekly", label: "Weekly · Isolated quotas", usedPercent: 31, resetsAt: null },
       ] },
@@ -255,7 +255,7 @@ describe("explorer quota panel", () => {
     const output = renderText(createElement(panel.Component, props));
     expect(rpc).toHaveBeenCalledTimes(1);
     expect(output).toContain("work-claude");
-    expect(output).toContain("🟢");
+    expect(output).not.toContain("🟢");
     expect(output).toContain("5h");
     expect(output).toContain("66%  2h");
     expect(output).not.toContain("22:00");
@@ -352,7 +352,7 @@ describe("explorer quota panel", () => {
   });
 
   it("groups accounts by family with ChatGPT accounts first and preserves within-family order", async () => {
-    const makeAccount = (id: string, family: "claude" | "codex", label: string) => AccountViewSchema.parse({
+    const makeAccount = (id: string, family: "claude" | "codex", label: string, isDefault = false) => AccountViewSchema.parse({
       id,
       family,
       label,
@@ -361,7 +361,7 @@ describe("explorer quota panel", () => {
       plan: "pro",
       organization: null,
       status: "ready",
-      isDefault: false,
+      isDefault,
       limitedUntil: null,
       usage: null,
       agentCount: 0,
@@ -371,7 +371,7 @@ describe("explorer quota panel", () => {
     const state = StateViewSchema.parse({
       accounts: [
         makeAccount("chatgpt-alpha", "codex", "alpha-chatgpt"),
-        makeAccount("claude-one", "claude", "one-claude"),
+        makeAccount("claude-one", "claude", "one-claude", true),
         makeAccount("chatgpt-beta", "codex", "beta-chatgpt"),
         makeAccount("claude-two", "claude", "two-claude"),
       ],
@@ -460,6 +460,8 @@ describe("explorer quota panel", () => {
     expect(posBeta).toBeLessThan(posClaudeOne);
     expect(posClaudeOne).toBeLessThan(posClaudeTwo);
     expect(posClaudeTwo).toBeLessThan(posAntigravity);
+    expect(output.slice(posClaudeOne, posClaudeTwo)).toContain("🟢");
+    expect(output.match(/🟢/gu)).toHaveLength(1);
 
     cleanup();
   });

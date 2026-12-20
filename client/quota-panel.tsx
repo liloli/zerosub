@@ -39,16 +39,25 @@ export function QuotaPanel(props: PluginWorkspacePanelProps & { store: ZeroSubSt
   const twoColumns = shouldUseTwoColumns(contentWidth);
   const antigravity =
     state?.antigravity && state.antigravity.status !== "unavailable" ? state.antigravity : null;
-  const accounts = state ? groupAccountsByFamily(state.accounts.filter(
+  const allAccounts = state?.accounts ?? [];
+  const accounts = groupAccountsByFamily(allAccounts.filter(
     (account) => !(antigravity && account.family === "antigravity" && account.kind === "main"),
-  )) : [];
+  ));
   const opencodeGo = state?.opencodeGo?.status !== "unavailable" ? state?.opencodeGo : null;
   const notebooklm = state?.notebooklm ?? null;
 
   const sections: Array<{ key: string; platform: string; node: ReactNode }> = accounts.map((account) => ({
     key: account.id,
     platform: account.family,
-    node: <AccountRow account={account} theme={theme} compact={layout.compact} twoColumns={twoColumns} />,
+    node: (
+      <AccountRow
+        account={account}
+        theme={theme}
+        compact={layout.compact}
+        twoColumns={twoColumns}
+        showDefault={account.isDefault && allAccounts.some((other) => other.family === account.family && other.id !== account.id)}
+      />
+    ),
   }));
   if (antigravity) {
     sections.push({
@@ -114,11 +123,13 @@ function AccountRow({
   theme,
   compact,
   twoColumns,
+  showDefault,
 }: {
   account: AccountView;
   theme: Theme;
   compact: boolean;
   twoColumns: boolean;
+  showDefault: boolean;
 }) {
   const text = useText(theme);
   const signedOut = account.status === "signed_out";
@@ -158,7 +169,7 @@ function AccountRow({
           ) : !signedOut ? (
             <Text style={text.small}>Not loaded yet</Text>
           ) : null}
-          {account.isDefault ? <Text accessibilityLabel="Default">🟢</Text> : null}
+          {showDefault ? <Text accessibilityLabel="Default">🟢</Text> : null}
           {account.family === "claude" && !signedOut && !resets && account.usage?.checkResetsInClaude ? (
             <Text style={text.small}>Check resets in Claude</Text>
           ) : null}
