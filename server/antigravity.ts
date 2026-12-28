@@ -14,7 +14,7 @@ import { normalizeBaseUrl, stillWanted, withHome, type ApiConfig } from "./homes
 import { readJson, writeJsonAtomic } from "./json-file";
 import { detectAntigravityLimit } from "./limits";
 import { dataDir } from "./paths";
-import { firstUrl, run, stripAnsi } from "./process";
+import { firstUrl, run, stripAnsi, type RunResult } from "./process";
 import { bypassesProxy, noProxyFromEnv, NO_PROXY_KEYS, openTunnel, PROXY_KEYS, proxyFromEnv, withRequiredNoProxy, withoutDomains } from "./proxy";
 
 const REFRESH_MS = 10 * 60_000;
@@ -50,6 +50,36 @@ export function parseAntigravityUsage(stdout: string): AntigravityView["groups"]
 }
 
 const CacheSchema = z.object({ version: z.literal(1), fetchedAt: z.string().refine((s) => Number.isFinite(Date.parse(s))), groups: z.array(AntigravityGroupSchema) });
+
+const USAGE_LOG_LIMIT = 400;
+const unifiedSessionMessage = "Antigravity is already signed in through the unified Google session. Run `agy login` in a terminal to sign in again.";
+
+function redactUsageLogText(value: string): string {
+  return stripAnsi(value)
+    .replace(/\b(authorization)\s*[:=]\s*[^\r\n]+/gi, "$1=[redacted]")
+    .replace(/\b((?:set-)?cookie)\s*[:=]\s*[^\r\n]+/gi, "$1=[redacted]")
+    .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [redacted]")
+    .replace(/(["']?)\b((?:access|refresh|id|session|auth)?[_-]?token|api[_-]?key|client[_-]?secret)\b\1(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&}]+)/gi, "$1$2$1$3[redacted]")
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function truncateLogText(value: string): string {
+  return value.length > USAGE_LOG_LIMIT ? `${value.slice(0, USAGE_LOG_LIMIT)}…` : value;
+}
+
+function usageFailureLog(result: RunResult, error?: unknown): string {
+  const parts = [`exit=${result.code === null ? "null" : result.code}`, `timedOut=${result.timedOut}`];
+  if (result.spawnError) parts.push(`spawnError=${result.spawnError}`);
+  const stderr = redactUsageLogText(result.stderr);
+  parts.push(`stderr=${stderr ? JSON.stringify(truncateLogText(stderr)) : '""'}`);
+  if (error !== undefined) {
+    const reason = redactUsageLogText(error instanceof Error ? error.message : String(error));
+    parts.push(`error=${JSON.stringify(truncateLogText(reason))}`);
+  }
+  return parts.join(" ");
+}
 
 export class AntigravityMonitor {
   private state: AntigravityView = {
@@ -98,9 +128,10 @@ export class AntigravityMonitor {
 
   private async fetch(): Promise<void> {
     let unavailable = false;
+    let result: RunResult | undefined;
     try {
       const cli = await providerCommand("antigravity");
-      const result = await this.runner(cli.command, [...cli.prefix, "usage", "--json"], { timeoutMs: 30_000, env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "1" } });
+      result = await this.runner(cli.command, [...cli.prefix, "usage", "--json"], { timeoutMs: 30_000, env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "1" } });
       unavailable = result.code === null && /ENOENT|not found|no such file/i.test(result.stderr);
       if (result.timedOut || result.code !== 0) {
         throw new Error("Antigravity usage failed.");
@@ -109,7 +140,8 @@ export class AntigravityMonitor {
       const fetchedAt = new Date(this.now()).toISOString();
       await writeJsonAtomic(this.path, { version: 1, fetchedAt, groups });
       this.state = { ...this.state, status: "ok", groups, lastSuccessAt: fetchedAt, error: null };
-    } catch {
+    } catch (error) {
+      this.log(result ? usageFailureLog(result, error) : error);
       this.state = { ...this.state, status: this.state.lastSuccessAt ? "stale" : unavailable ? "unavailable" : "error",
         error: "Could not read Antigravity usage. Check sign-in and try again." };
     }
@@ -418,7 +450,23 @@ export class AntigravityAdapter implements FamilyAdapter {
     const result = await run(command, [...prefix, "usage", "--json"], {
       env: { ...spawnEnv(await this.env(home), this.family), AGY_CLI_DISABLE_AUTO_UPDATE: "1" }, timeoutMs: 20_000,
     });
-    const windows = result.code === 0 ? parseAntigravityWindows(result.stdout) : [];
+    if (result.timedOut || result.code !== 0) {
+      console.warn("[ZeroSub] Antigravity usage", usageFailureLog(result));
+      return {
+        fetchedAt: new Date().toISOString(), windows: [], cached: false, resets: null,
+        error: "Antigravity did not report usage. Check /usage inside agy.",
+      };
+    }
+    const windows = parseAntigravityWindows(result.stdout);
+    if (!windows.length) {
+      let parseReason = "No usage windows parsed.";
+      try {
+        JSON.parse(result.stdout);
+      } catch (error) {
+        parseReason = error instanceof Error ? error.message : String(error);
+      }
+      console.warn("[ZeroSub] Antigravity usage", usageFailureLog(result, parseReason));
+    }
     return {
       fetchedAt: new Date().toISOString(), windows, cached: false, resets: null,
       error: windows.length ? null : "Antigravity did not report usage. Check /usage inside agy.",
@@ -427,7 +475,14 @@ export class AntigravityAdapter implements FamilyAdapter {
 
   async login(home: string | null): Promise<LoginHandle> {
     const command = await antigravityBinary();
-    return new AntigravityLogin(command, spawnEnv(await this.env(home), this.family));
+    const env = spawnEnv(await this.env(home), this.family);
+    if (!home) {
+      const status = await run(command, ["login", "--status"], { env, timeoutMs: 10_000 }).catch(() => null);
+      if (status?.code === 0 && /signed in/i.test(`${status.stdout}\n${status.stderr}`)) {
+        throw new Error(unifiedSessionMessage);
+      }
+    }
+    return new AntigravityLogin(command, env);
   }
 
   async logout(home: string): Promise<void> {
@@ -465,7 +520,9 @@ export class AntigravityLogin extends ProgressEmitter implements LoginHandle {
       this.child.once("error", () => resolve({ ok: false, message: "Could not start Antigravity sign-in." }));
       this.child.once("close", (code) => {
         this.ended = true;
-        resolve({ ok: code === 0, message: code === 0 ? null : "Antigravity sign-in did not finish. Start again for a fresh link." });
+        resolve({ ok: code === 0, message: code === 0 ? null
+          : /unified Google session is active/i.test(stripAnsi(output)) ? unifiedSessionMessage
+            : "Antigravity sign-in did not finish. Start again for a fresh link." });
       });
     });
   }

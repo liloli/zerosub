@@ -168,6 +168,43 @@ describe("Antigravity monitor", () => {
     await subject.refresh();
     expect(subject.view()).toMatchObject({ status, groups: [], refreshing: false });
   });
+  it("does not log when Antigravity usage is read successfully", async () => {
+    const subject = monitor();
+    await subject.refresh();
+    expect(subject.view().status).toBe("ok");
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+  it("logs command failures with exit code, timeout and redacted truncated stderr", async () => {
+    const secret = "S".repeat(500);
+    const subject = monitor(vi.fn(async () => ({
+      code: 1, stdout: "", timedOut: false,
+      stderr: `Authorization: Bearer top-secret Cookie: session=abc; other=def access_token=query-secret "refresh_token":"json-secret" ${secret}`,
+    })));
+    await subject.refresh();
+    expect(subject.view()).toMatchObject({ status: "error", error: "Could not read Antigravity usage. Check sign-in and try again." });
+    const logged = vi.mocked(console.warn).mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(logged).toContain("exit=1");
+    expect(logged).toContain("timedOut=false");
+    expect(logged).toContain("stderr=");
+    expect(logged).not.toContain("top-secret");
+    expect(logged).not.toContain("session=abc");
+    expect(logged).not.toContain("query-secret");
+    expect(logged).not.toContain("json-secret");
+    expect(logged).not.toContain(secret);
+    expect(logged.length).toBeLessThan(800);
+  });
+  it.each([
+    [{ code: null, stdout: "", stderr: "", timedOut: true }, "exit=null timedOut=true"],
+    [{ code: 0, stdout: "not JSON", stderr: "stderr detail", timedOut: false }, "exit=0 timedOut=false"],
+    [{ code: 0, stdout: '{"status":"ERROR","response":"Please sign in."}', stderr: "", timedOut: false }, 'error="Please sign in."'],
+  ] as const)("logs timeout and parse failure reasons from usage", async (result, expected) => {
+    const subject = monitor(vi.fn(async () => result));
+    await subject.refresh();
+    const logged = vi.mocked(console.warn).mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(logged).toContain(expected);
+    expect(logged).toContain("stderr=");
+    expect(subject.view().error).toBe("Could not read Antigravity usage. Check sign-in and try again.");
+  });
   it("loads cached data before a hanging first refresh", async () => {
     const groups = parseAntigravityUsage(success().stdout);
     await writeFile(path, JSON.stringify({ version: 1, fetchedAt: new Date(now).toISOString(), groups }));
@@ -592,6 +629,43 @@ Secret = SimpleNamespace(
     }
   });
 
+  it("logs Antigravity usage command failures with redacted stderr and keeps the API error", async () => {
+    const adapter = new AntigravityAdapter();
+    vi.mocked(run).mockResolvedValueOnce({
+      code: 2, stdout: "", timedOut: false,
+      stderr: `Cookie: sid=secret; x=y refresh_token=refresh-secret ${"x".repeat(500)}`,
+    });
+    await expect(adapter.usage(null)).resolves.toMatchObject({
+      windows: [], error: "Antigravity did not report usage. Check /usage inside agy.",
+    });
+    const logged = vi.mocked(console.warn).mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(logged).toContain("exit=2");
+    expect(logged).toContain("timedOut=false");
+    expect(logged).toContain("stderr=");
+    expect(logged).not.toContain("sid=secret");
+    expect(logged).not.toContain("refresh-secret");
+    expect(logged.length).toBeLessThan(800);
+  });
+
+  it("logs Antigravity usage timeouts and parse failures without logging success", async () => {
+    const adapter = new AntigravityAdapter();
+    vi.mocked(run).mockResolvedValueOnce({ code: null, stdout: "", timedOut: true, stderr: "" });
+    await adapter.usage(null);
+    expect(vi.mocked(console.warn).mock.calls[0]!.join(" ")).toContain("timedOut=true");
+    vi.mocked(console.warn).mockClear();
+    vi.mocked(run).mockResolvedValueOnce({ code: 0, stdout: "not JSON", timedOut: false, stderr: "diagnostic" });
+    await adapter.usage(null);
+    const parseLog = vi.mocked(console.warn).mock.calls[0]!.join(" ");
+    expect(parseLog).toContain("exit=0");
+    expect(parseLog).toContain('stderr="diagnostic"');
+    expect(parseLog).toContain("error=");
+    vi.mocked(console.warn).mockClear();
+    vi.mocked(run).mockResolvedValueOnce(success());
+    const read = await adapter.usage(null);
+    expect(read.windows.length).toBeGreaterThan(0);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
   it.skipIf(process.platform !== "linux")("launches a gateway account with its own credentials and proxy", async () => {
     const home = await mkdtemp(join(tmpdir(), "zerosub-agy-gateway-"));
     const adapter = new AntigravityAdapter();
@@ -679,6 +753,65 @@ Secret = SimpleNamespace(
       await service.stop();
       vi.unstubAllEnvs();
       await rm(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+  it("rejects signing in again through an already active unified Google session", async () => {
+    vi.mocked(run).mockResolvedValueOnce({
+      code: 0, stdout: "Signed in as person@example.com (Google OAuth)\n", stderr: "", timedOut: false,
+    });
+    const adapter = new AntigravityAdapter();
+    await expect(adapter.login(null)).rejects.toThrow(/unified Google session.*agy login/);
+    expect(run).toHaveBeenCalledWith("fake-agy", ["login", "--status"], expect.objectContaining({ timeoutMs: 10_000 }));
+  });
+
+  it.skipIf(process.platform !== "linux")("starts the normal login when the unified session check is not signed in", async () => {
+    const home = await mkdtemp(join(tmpdir(), "zerosub-agy-status-"));
+    const command = join(home, "agy-stub");
+    await writeFile(command, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    vi.mocked(antigravityBinary).mockResolvedValue(command);
+    vi.mocked(run).mockResolvedValueOnce({ code: 1, stdout: "", stderr: "Not signed in", timedOut: false });
+    const adapter = new AntigravityAdapter();
+    try {
+      const login = await adapter.login(null);
+      expect(login).toBeInstanceOf(AntigravityLogin);
+      expect(run).toHaveBeenCalledWith(command, ["login", "--status"], expect.anything());
+      login.cancel();
+      await login.finished;
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform !== "linux")("does not check host sign-in status for an isolated account", async () => {
+    const home = await mkdtemp(join(tmpdir(), "zerosub-agy-isolated-status-"));
+    const command = join(home, "agy-stub");
+    await writeFile(command, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    vi.mocked(antigravityBinary).mockResolvedValue(command);
+    const adapter = new AntigravityAdapter();
+    try {
+      const login = await adapter.login(home);
+      expect(login).toBeInstanceOf(AntigravityLogin);
+      expect(run).not.toHaveBeenCalled();
+      login.cancel();
+      await login.finished;
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform !== "linux")("explains a unified session refusal from acp login", async () => {
+    const home = await mkdtemp(join(tmpdir(), "zerosub-agy-unified-login-"));
+    const command = join(home, "agy-unified");
+    await writeFile(command, "#!/bin/sh\nprintf '%s\\n' \"Error: unified Google session is active; run 'agy login' to sign in again\" >&2\nexit 1\n", { mode: 0o700 });
+    try {
+      const result = await new AntigravityLogin(command, { ...process.env, HOME: home }).finished;
+      expect(result.ok).toBe(false);
+      expect(result.message).toContain("unified Google session");
+      expect(result.message).toContain("agy login");
+      expect(result.message).not.toContain("fresh link");
+    } finally {
+      await rm(home, { recursive: true, force: true });
     }
   });
 
